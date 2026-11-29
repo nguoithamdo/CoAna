@@ -199,6 +199,9 @@ def _classify_event_type(
         return "death"
 
     if n_parent == 1 and n_child == 1:
+        # Not reached by build_lineages_from_cache: a one-to-one component
+        # extends its segment there, and the size change stays in the segment's
+        # size series instead of becoming an event.  Kept for direct callers.
         parent = prev_clusters[parent_indices[0]]
         child = curr_clusters[child_indices[0]]
         if len(child) > len(parent):
@@ -903,7 +906,11 @@ def lineage_summary_dataframe(result: LineageTrackingResult):
     import pandas as pd
 
     rows = []
+    segd = result.segment_dict
+    last_idx = (len(result.frames_clusters) - 1 if result.frames_clusters
+                else max((int(x.end_idx) for x in result.segments), default=-1))
     for lin in result.lineages:
+        members = [segd[sid] for sid in lin.segment_ids if sid in segd]
         row = {
             "lineage_id": lin.lineage_id,
             "classification": lin.classification,
@@ -923,6 +930,10 @@ def lineage_summary_dataframe(result: LineageTrackingResult):
             "reversibility_score": lin.reversibility_score,
             "structural_score": lin.structural_score,
             "representative_segment_id": lin.representative_segment_id,
+            # lifetime censoring: present in the first / last analysed frame, so
+            # the observed duration is a lower bound
+            "left_censored": bool(members) and min(int(x.start_idx) for x in members) == 0,
+            "right_censored": bool(members) and max(int(x.end_idx) for x in members) >= last_idx,
         }
         # Composition columns appear only when the lineages were built with a
         # species map, so a one-component table keeps its original shape.
@@ -1156,3 +1167,193 @@ def directed_fate_summary(df: "pd.DataFrame", *, min_span: int = 1) -> "pd.DataF
         rows.append({"group": name, "n": n, "on": on, "off": off, "uncertain": unc,
                      "on_fraction": on / n if n else float("nan")})
     return pd.DataFrame(rows)
+
+
+def _sid_key(sid: str):
+    import re
+
+    m = re.search(r"(\d+)$", str(sid))
+    return (int(m.group(1)) if m else float("inf"), str(sid))
+
+
+def root_target_routes(result, target_config: Optional[TargetStateConfig] = None, *,
+                       large_size: Optional[int] = None) -> "pd.DataFrame":
+    """How each root reaches the target: through its own growth, or by joining an aggregate.
+
+    :func:`directed_fates` calls a root on-pathway when a target segment is
+    reachable forward through its descendants, which includes merging into an
+    aggregate that already has the target size.  This table reports the graph
+    facts behind that label, per root, without naming roots "founders":
+
+    - ``reaches_first_target``: the globally earliest target segment (lowest
+      start index, ties by segment number) is among the root's descendants;
+    - ``target_segment``, ``target_start_idx``: the earliest reachable target
+      segment and its first frame (``frames_to_target_start`` equals
+      ``directed_fates``' ``frames_to_target``); ``target_threshold_idx`` and
+      ``frames_to_threshold``: the first frame inside it with ``min_size`` chains;
+    - ``merged_with_outside_large``: some descendant starting no later than that
+      target segment has a parent that is *not* a descendant of the root and held
+      at least ``large_size`` chains (default: the target size) in its last frame,
+      i.e. the root's line joined a large cluster it did not build;
+      ``largest_outside_merged`` and ``first_large_merge_idx`` give its size and
+      the frame of that merge.
+
+    A large cluster reachable from the root by another route is a descendant
+    and is not flagged; many-to-many events have no unique founder; an outside
+    parent of ``large_size`` chains need not itself be a target segment.  The
+    table describes merger events in the graph; it is not a causal label.
+
+    ``result`` is a :class:`LineageTrackingResult` or a sequence of segments (then
+    ``target_config`` is required).  The first target segment, its start and the
+    number of target segments are in ``df.attrs``.
+    """
+    import pandas as pd
+    from collections import deque
+
+    if hasattr(result, "segments"):
+        segments = list(result.segments)
+        cfg = target_config or result.target_config
+    else:
+        segments = list(result)
+        cfg = target_config
+    if cfg is None:
+        raise ValueError("root_target_routes needs a target_config when given bare segments")
+    n_t, tau = int(cfg.min_size), int(cfg.min_duration)
+    large_n = n_t if large_size is None else int(large_size)
+    segs = {x.segment_id: x for x in segments}
+
+    def is_target(x) -> bool:
+        dur = getattr(x, "duration", len(x.sizes))
+        return bool(x.sizes) and max(x.sizes) >= n_t and int(dur) >= tau
+
+    def order(x):
+        return (int(x.start_idx), _sid_key(x.segment_id))
+
+    targets = sorted((x for x in segs.values() if is_target(x)), key=order)
+    first = targets[0] if targets else None
+
+    rows = []
+    for root in sorted((x for x in segs.values() if not x.parent_ids), key=order):
+        desc, queue = set(), deque([root.segment_id])
+        while queue:
+            sid = queue.popleft()
+            if sid in desc:
+                continue
+            desc.add(sid)
+            queue.extend(segs[sid].child_ids)
+        reach = sorted((segs[d] for d in desc if is_target(segs[d])), key=order)
+        row = dict(root_id=root.segment_id, lineage_id=getattr(root, "lineage_id", None),
+                   root_start_idx=int(root.start_idx),
+                   initial_size=int(root.sizes[0]) if root.sizes else 0,
+                   reaches_target=bool(reach),
+                   reaches_first_target=bool(first is not None and first.segment_id in desc),
+                   target_segment=None, target_start_idx=None, target_start_size=None,
+                   target_threshold_idx=None, frames_to_target_start=None, frames_to_threshold=None,
+                   merged_with_outside_large=None, largest_outside_merged=None,
+                   first_large_merge_idx=None)
+        if reach:
+            T = reach[0]
+            k = next(i for i, v in enumerate(T.sizes) if v >= n_t)
+            merged = [segs[p] for d in desc if int(segs[d].start_idx) <= int(T.start_idx)
+                      for p in segs[d].parent_ids if p not in desc]
+            large = [p for p in merged if int(p.sizes[-1]) >= large_n]
+            row.update(target_segment=T.segment_id, target_start_idx=int(T.start_idx),
+                       target_start_size=int(T.sizes[0]), target_threshold_idx=int(T.start_idx) + k,
+                       frames_to_target_start=int(T.start_idx) - int(root.start_idx),
+                       frames_to_threshold=int(T.start_idx) + k - int(root.start_idx),
+                       merged_with_outside_large=bool(large),
+                       largest_outside_merged=max((int(p.sizes[-1]) for p in merged), default=0),
+                       first_large_merge_idx=min((int(p.start_idx) + len(p.sizes) for p in large),
+                                                 default=None))
+        rows.append(row)
+    df = pd.DataFrame(rows)
+    df.attrs.update(first_target=None if first is None else first.segment_id,
+                    first_target_start_idx=None if first is None else int(first.start_idx),
+                    n_targets=len(targets))
+    return df
+
+
+def _root_table(result) -> "pd.DataFrame":
+    df = directed_fates(result)
+    segd = result.segment_dict
+    if df.empty:
+        return df.assign(chains=[], birth_frame=[])
+    return df.assign(
+        chains=[tuple(sorted(int(c) for c in segd[r].initial_set)) for r in df["root_id"]],
+        birth_frame=[int(segd[r].start_frame) for r in df["root_id"]],
+    )
+
+
+def match_roots(reference, other, *, tol: int = 5) -> "pd.DataFrame":
+    """Pair the roots of two analyses of the same system (another setting, cutoff or stride).
+
+    A root of ``other`` matches a root of ``reference`` when both have exactly
+    the same chains at birth and their birth frames (original frame numbers)
+    differ by at most ``tol``; the nearest such root is taken.  No looser
+    matching is attempted, so an unmatched root is reported as such.  Use
+    ``tol >= stride`` when ``other`` samples every ``stride``-th frame, since a
+    birth is seen only at the next sampled frame.
+
+    Returns the directed-fate table of ``other`` with ``chains``,
+    ``birth_frame``, ``ref_root_id`` and ``ref_fate`` (empty when unmatched).
+    """
+    ref, oth = _root_table(reference), _root_table(other)
+    index = {}
+    for i, r in ref.iterrows():
+        index.setdefault(r["chains"], []).append((int(r["birth_frame"]), i))
+    ref_ids, ref_fates = [], []
+    for _, r in oth.iterrows():
+        cands = [(abs(bf - int(r["birth_frame"])), i) for bf, i in index.get(r["chains"], [])
+                 if abs(bf - int(r["birth_frame"])) <= int(tol)]
+        if cands:
+            i = min(cands)[1]
+            ref_ids.append(ref.at[i, "root_id"])
+            ref_fates.append(ref.at[i, "fate"])
+        else:
+            ref_ids.append("")
+            ref_fates.append("")
+    return oth.assign(ref_root_id=ref_ids, ref_fate=ref_fates)
+
+
+def compare_root_fates(reference, other, *, tol: int = 5) -> Dict[str, float]:
+    """Are the on-pathway roots of two analyses the same roots? (see :func:`match_roots`)
+
+    Matched roots are counted as sets of reference roots.  Fields: ``roots`` and
+    ``on`` (on-pathway roots) of ``other``; ``on_same_as_reference`` (reference
+    roots that are on-pathway in both); ``on_new`` (on-pathway roots of ``other``
+    with no match); ``on_matched_but_not_on_in_reference``; the on-pathway roots
+    of the reference that are absent from ``other`` or there off-pathway or
+    uncertain; ``jaccard_on_roots`` = same / (union of matched and reference
+    on-pathway roots + unmatched new ones); the number of chains in the
+    on-pathway roots and how many of them the reference's on-pathway roots also
+    hold; and the number of lineages that hold the on-pathway roots of ``other``.
+    """
+    ref = _root_table(reference)
+    m = match_roots(reference, other, tol=tol)
+    ref_on = set(ref.loc[ref["fate"] == "on-pathway", "root_id"]) if len(ref) else set()
+    on = m[m["fate"] == "on-pathway"] if len(m) else m
+    matched_on = {r for r in on["ref_root_id"] if r} if len(on) else set()
+    same = matched_on & ref_on
+    n_new = int((on["ref_root_id"] == "").sum()) if len(on) else 0
+    present = m[m["ref_root_id"] != ""] if len(m) else m
+    fate_of_ref_on = ({r: f for r, f in zip(present["ref_root_id"], present["fate"]) if r in ref_on}
+                      if len(m) else {})
+    ref_chains = ref.set_index("root_id")["chains"] if len(ref) else {}
+    ref_on_chains = set().union(*(set(ref_chains[r]) for r in ref_on)) if ref_on else set()
+    on_chains = set().union(*(set(c) for c in on["chains"])) if len(on) else set()
+    denom = len(matched_on | ref_on) + n_new
+    return dict(
+        roots=int(len(m)),
+        on=int(len(on)),
+        on_same_as_reference=len(same),
+        on_new=n_new,
+        on_matched_but_not_on_in_reference=len(matched_on - ref_on),
+        reference_on=len(ref_on),
+        reference_on_absent=len(ref_on - set(fate_of_ref_on)),
+        reference_on_now_off=sum(f == "off-pathway" for f in fate_of_ref_on.values()),
+        reference_on_now_uncertain=sum(f == "uncertain" for f in fate_of_ref_on.values()),
+        jaccard_on_roots=(len(same) / denom) if denom else float("nan"),
+        on_chains=len(on_chains),
+        on_chains_shared_with_reference=len(on_chains & ref_on_chains),
+        on_lineages=int(on["lineage_id"].nunique()) if len(on) else 0,
+    )

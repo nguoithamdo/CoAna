@@ -32,12 +32,15 @@ from .tracking import analyze_from_cache
 from .lineage import (
     attach_species_compositions,
     build_lineages_from_cache,
+    compare_root_fates,
     directed_fate_summary,
     directed_fates,
     filter_lineages,
     lineage_summary_dataframe,
     lineage_warnings,
+    match_roots,
     representative_pathways_for_lineages,
+    root_target_routes,
     sweep_verdict,
     target_size_sweep,
 )
@@ -59,6 +62,8 @@ from .predictors import (
     build_feature_table,
     compute_lineage_features,
     compute_segment_features,
+    segment_as_pathway,
+    segment_timeseries,
 )
 from .llps import (
     DensePhaseCalibration,
@@ -152,7 +157,7 @@ from .timeline import (
     render_timeline_html,
 )
 
-__version__ = "3.8.1"
+__version__ = "3.9.0"
 
 
 def precompute_cache(*args, **kwargs):
@@ -234,6 +239,11 @@ __all__ = [
     "build_lineages_from_cache",
     "directed_fates",
     "directed_fate_summary",
+    "root_target_routes",
+    "match_roots",
+    "compare_root_fates",
+    "segment_as_pathway",
+    "segment_timeseries",
     "build_system_summary_dataframe",
     "collect_cluster_sizes",
     "filter_clusters_by_size",

@@ -5,7 +5,7 @@
 Two graphs come out of a lineage analysis, and neither is easy to share in the
 package's own formats.
 
-**The lineage graph** -- segments as nodes, split/merge/growth events as edges --
+**The lineage graph** -- segments as nodes, birth/split/merge/split-merge events as edges --
 is the provenance record of the whole trajectory.  Written as GEXF it opens in
 Gephi and Cytoscape, where a collaborator can lay it out and interrogate it
 without installing anything from here.
@@ -336,7 +336,8 @@ def write_lineage_gexf(
 
     Nodes are segments, carrying their lineage, fate label, size range, frame
     span and -- in a mixture -- their peak composition.  Edges are the events
-    that connect them, typed as split, merge, growth and so on, so the graph can
+    that connect them, typed as split, merge, split_merge or rearrangement (growth and
+    shrinkage within one segment are in its size series, not events), so the graph can
     be filtered by event type in Gephi.
 
     ``min_duration`` drops short-lived lineages before export; a raw graph from a
@@ -393,7 +394,7 @@ def write_lineage_gexf(
         directed=True,
         description=(
             "Oligomer lineage provenance: nodes are continuous assembly "
-            "episodes, edges are split/merge/growth events."
+            "episodes, edges are split/merge events."
         ),
     )
     path = str(path)

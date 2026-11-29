@@ -1,5 +1,47 @@
 # Changelog
 
+## 3.9.0 — 2026-11-29
+
+Every analysis of the CoAna application note is now a library function or a
+command; the paper scripts only call them.
+
+### Added
+
+- **How each root reaches the target**: `root_target_routes(result)` and
+  `coana features --routes CSV` (also `coana lineage --routes-out CSV`). Per
+  root: whether it reaches the earliest target segment of the trajectory, the
+  first target segment it reaches, when that segment starts and when it first
+  holds the target size, and whether the root's line merged with a large
+  cluster that does not descend from it. Graph facts, not causal labels;
+  checked against `directed_fates` and on seven designed graphs.
+- **Same roots across settings**: `match_roots(reference, other, tol=)` pairs
+  the roots of two analyses by identical chain set at birth and birth frame
+  within a tolerance; `compare_root_fates` counts on-pathway roots that are the
+  same, new, lost, or now off-pathway or uncertain, with a Jaccard index and
+  chain counts. CLI: `coana compare-roots ref.npz --other other.npz [--stride k]`.
+- **Per-oligomer record**: `segment_timeseries(cache, result, ...)` gives one
+  row per segment and frame (size, contacts per chain pair, contact density,
+  mean degree, radius of gyration, composition, and optionally the small-world
+  terms S, C, L, C_r, L_r). `coana features` writes segment features, lineage
+  aggregates (`--per-lineage`) and the per-frame record (`--timeseries`), with
+  small-world scoring on by default for oligomers of at least 8 chains.
+- `compute_segment_features` gains `initial_/final_weighted_contacts` (contacts
+  at formation and at the end), `initial_/final_rg`, the small-world terms
+  `mean_smallworld_C/_L/_Cr/_Lr`, and lifetime-censoring flags
+  `left_censored` / `right_censored` (present in the first or last analysed
+  frame, so the lifetime is a lower bound). `lineage_summary_dataframe` carries
+  the same two flags.
+- `segment_as_pathway` is public (the private name stays as an alias).
+- Tests for `small_worldness_S` on graphs with known answers (Watts-Strogatz,
+  Erdős-Rényi, complete, star) and for split-merge and rearrangement events.
+
+### Fixed
+
+- The GEXF lineage export no longer describes its edges as growth events: a
+  one-to-one transition extends its segment, and the size change stays in the
+  segment's size series. The unreachable one-to-one branch of the event
+  classifier is documented as such.
+
 ## 3.8.1 — 2026-11-25
 
 ### Fixed

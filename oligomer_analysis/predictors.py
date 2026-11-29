@@ -19,7 +19,13 @@ from .metrics import compactness_timeseries, small_worldness_S
 from .models import ContactCache, LineageTrackingResult, OligomerSegment, Pathway
 
 
-def _segment_as_pathway(segment: OligomerSegment) -> Pathway:
+def segment_as_pathway(segment: OligomerSegment) -> Pathway:
+    """The frame-by-frame members of a segment as a :class:`Pathway`.
+
+    Every per-frame metric of :mod:`oligomer_analysis.metrics` (for example
+    :func:`compactness_timeseries`) takes a pathway, so this is how a segment
+    of the lineage graph is passed to them.
+    """
     return Pathway(
         label=segment.segment_id,
         start_idx=segment.start_idx,
@@ -28,6 +34,9 @@ def _segment_as_pathway(segment: OligomerSegment) -> Pathway:
         sizes=list(segment.sizes),
         sets=list(segment.sets),
     )
+
+
+_segment_as_pathway = segment_as_pathway  # name used before 3.9.0
 
 
 def _snapshot_graph(members, cmap, inter_thresh: int):
@@ -98,6 +107,24 @@ def segment_exchange_fraction(segment: OligomerSegment) -> float:
     return float(1.0 - len(initial & final) / len(union))
 
 
+def _smallworld_terms(cache, seg, k, local_t, members, inter_thresh, n_rand, seed):
+    """Small-world terms of one oligomer in one frame (the seed rule is shared by
+    :func:`compute_segment_features` and :func:`segment_timeseries`)."""
+    G = _snapshot_graph(members, cache.cmaps[seg.start_idx + local_t], inter_thresh)
+    return small_worldness_S(G, n_rand=n_rand, seed=seed + k + local_t)
+
+
+def _last_index(result: LineageTrackingResult) -> int:
+    if result.frames_clusters:
+        return len(result.frames_clusters) - 1
+    return max((int(s.end_idx) for s in result.segments), default=-1)
+
+
+def _nanmean(values) -> float:
+    vals = [v for v in values if v is not None and np.isfinite(v)]
+    return float(np.mean(vals)) if vals else np.nan
+
+
 def compute_segment_features(
     cache: ContactCache,
     result: LineageTrackingResult,
@@ -111,8 +138,21 @@ def compute_segment_features(
 
     Small-worldness is reported only for snapshots with enough monomers by
     default, because small-world statistics are unstable for tiny oligomers.
+    Each scored snapshot is the contact graph of the oligomer's chains (an edge
+    when ``C_ab >= inter_thresh``); ``mean_smallworld_S`` is the mean of
+    S = (C/C_r)/(L/L_r) over those snapshots (Humphries and Gurney 2008), and
+    ``mean_smallworld_C``, ``_L``, ``_Cr`` and ``_Lr`` are the means of its terms.
+    Set ``smallworld_min_size`` above the system size to skip them.
+
+    ``initial_*`` and ``final_*`` are the first- and last-frame values of the
+    residue contacts per chain pair and of the radius of gyration, so the
+    contacts of a root at formation are ``initial_weighted_contacts`` of its
+    root segment.  ``left_censored`` marks a segment already present in the
+    first analysed frame and ``right_censored`` one still present in the last:
+    their lifetimes are lower bounds.
     """
     rows = []
+    last_idx = _last_index(result)
     for k, seg in enumerate(result.segments):
         pathway = _segment_as_pathway(seg)
         density = compactness_timeseries(cache, pathway, inter_thresh, mode="density")
@@ -120,14 +160,13 @@ def compute_segment_features(
         weighted = compactness_timeseries(cache, pathway, inter_thresh, mode="weighted")
         rg = compactness_timeseries(cache, pathway, inter_thresh, mode="rg")
 
-        sw_values = []
+        sw_list = []
         for local_t, members in enumerate(seg.sets):
             if len(members) < int(smallworld_min_size):
                 continue
-            idx = seg.start_idx + local_t
-            G = _snapshot_graph(members, cache.cmaps[idx], inter_thresh)
-            sw = small_worldness_S(G, n_rand=n_rand_smallworld, seed=seed + k + local_t)
-            sw_values.append(sw.S)
+            sw_list.append(_smallworld_terms(cache, seg, k, local_t, members, inter_thresh,
+                                             n_rand_smallworld, seed))
+        sw_values = [sw.S for sw in sw_list]
 
         sizes = np.asarray(seg.sizes, dtype=float)
         if seg.duration > 1:
@@ -153,11 +192,84 @@ def compute_segment_features(
             "mean_degree": float(np.nanmean(degree)) if len(degree) else np.nan,
             "mean_weighted_contacts": float(np.nanmean(weighted)) if len(weighted) else np.nan,
             "mean_rg": float(np.nanmean(rg)) if len(rg) else np.nan,
+            "initial_weighted_contacts": float(weighted[0]) if len(weighted) else np.nan,
+            "final_weighted_contacts": float(weighted[-1]) if len(weighted) else np.nan,
+            "initial_rg": float(rg[0]) if len(rg) else np.nan,
+            "final_rg": float(rg[-1]) if len(rg) else np.nan,
+            "left_censored": bool(int(seg.start_idx) == 0),
+            "right_censored": bool(int(seg.end_idx) >= last_idx),
             "contact_persistence": segment_contact_persistence(cache, seg, inter_thresh),
             "exchange_fraction": segment_exchange_fraction(seg),
             "mean_smallworld_S": float(np.nanmean(sw_values)) if sw_values else np.nan,
+            "mean_smallworld_C": _nanmean([sw.C for sw in sw_list]),
+            "mean_smallworld_L": _nanmean([sw.L for sw in sw_list]),
+            "mean_smallworld_Cr": _nanmean([sw.Cr for sw in sw_list]),
+            "mean_smallworld_Lr": _nanmean([sw.Lr for sw in sw_list]),
             "n_smallworld_snapshots": int(len(sw_values)),
         })
+    return pd.DataFrame(rows)
+
+
+def segment_timeseries(
+    cache: ContactCache,
+    result: LineageTrackingResult,
+    *,
+    inter_thresh: int,
+    segment_ids=None,
+    lineage_id: Optional[str] = None,
+    smallworld_min_size: Optional[int] = None,
+    n_rand_smallworld: int = 20,
+    seed: int = 0,
+) -> pd.DataFrame:
+    """The record of each oligomer frame by frame.
+
+    One row per segment and frame: size, residue contacts per chain pair
+    (``weighted_contacts``), fraction of chain pairs in contact
+    (``contact_density``), mean degree of the chain contact graph, radius of
+    gyration of the chain centers gathered across the periodic boundary
+    (``rg``, in the cache's length unit) and, for oligomers of at least
+    ``smallworld_min_size`` chains, the small-world terms S, C, L, C_r and L_r
+    of that frame's contact graph (same seeds as
+    :func:`compute_segment_features`, so the per-segment means agree).
+    ``segment_ids`` or ``lineage_id`` restrict the table; by default every
+    segment is included.  With a species map, the chain count of each species
+    is added.
+    """
+    wanted = None if segment_ids is None else {str(x) for x in segment_ids}
+    names = list(result.species_map.names) if result.species_map is not None else []
+    rows = []
+    for k, seg in enumerate(result.segments):
+        if wanted is not None and seg.segment_id not in wanted:
+            continue
+        if lineage_id is not None and seg.lineage_id != lineage_id:
+            continue
+        pathway = segment_as_pathway(seg)
+        series = {mode: compactness_timeseries(cache, pathway, inter_thresh, mode=mode)
+                  for mode in ("weighted", "density", "degree", "rg")}
+        for local_t, members in enumerate(seg.sets):
+            idx = int(seg.start_idx) + local_t
+            row = {
+                "segment_id": seg.segment_id,
+                "lineage_id": seg.lineage_id,
+                "frame_idx": idx,
+                "frame": int(seg.frames[local_t]),
+                "size": len(members),
+                "weighted_contacts": float(series["weighted"][local_t]),
+                "contact_density": float(series["density"][local_t]),
+                "mean_degree": float(series["degree"][local_t]),
+                "rg": float(series["rg"][local_t]),
+            }
+            if seg.compositions is not None and names:
+                for i, name in enumerate(names):
+                    row[f"n_{name}"] = int(seg.compositions[local_t][i])
+            if smallworld_min_size is not None:
+                sw = None
+                if len(members) >= int(smallworld_min_size):
+                    sw = _smallworld_terms(cache, seg, k, local_t, members, inter_thresh,
+                                           n_rand_smallworld, seed)
+                for key in ("S", "C", "L", "Cr", "Lr"):
+                    row[f"smallworld_{key}"] = float(getattr(sw, key)) if sw is not None else np.nan
+            rows.append(row)
     return pd.DataFrame(rows)
 
 
@@ -178,6 +290,7 @@ def compute_lineage_features(segment_features: pd.DataFrame) -> pd.DataFrame:
         mean_contact_persistence=("contact_persistence", "mean"),
         mean_exchange_fraction=("exchange_fraction", "mean"),
         mean_smallworld_S=("mean_smallworld_S", "mean"),
+        n_smallworld_snapshots=("n_smallworld_snapshots", "sum"),
     ).reset_index()
     return agg
 
@@ -193,6 +306,8 @@ def build_feature_table(cache: ContactCache, result: LineageTrackingResult, *, i
 
 
 __all__ = [
+    "segment_as_pathway",
+    "segment_timeseries",
     "segment_contact_persistence",
     "segment_exchange_fraction",
     "compute_segment_features",

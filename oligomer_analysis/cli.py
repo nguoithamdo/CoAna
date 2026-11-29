@@ -652,6 +652,9 @@ def _cmd_lineage(args) -> int:
         print(directed_fate_summary(directed, min_span=args.lineage_min_duration).to_string(index=False))
     if args.directed_out:
         _write_csv(directed, args.directed_out, "directed fates")
+    if args.routes_out:
+        from .lineage import root_target_routes
+        _write_csv(root_target_routes(result), args.routes_out, "root routes")
 
     if args.lineage_min_duration > 1:
         result = filter_lineages(result, min_duration=args.lineage_min_duration)
@@ -694,6 +697,104 @@ def _cmd_lineage(args) -> int:
         print(f"\n{sweep_verdict(sweep)}")
 
     _write_csv(df, args.out, "lineage summary")
+    return 0
+
+
+def _cmd_features(args) -> int:
+    """Per-oligomer record: features, contact network, frame-by-frame series."""
+    from .cache_io import load_cache
+    from .lineage import build_lineages_from_cache, root_target_routes
+    from .predictors import compute_lineage_features, compute_segment_features, segment_timeseries
+
+    cache = load_cache(args.cache)
+    smap = None
+    if args.species or cache.meta.get("species"):
+        smap = _species_map(cache, args.species)
+    result = build_lineages_from_cache(
+        cache, inter_thresh=args.inter_thresh, cluster_min_size=args.cluster_min_size,
+        target_config=_target_config(args), species_map=smap,
+    )
+    print(f"built   : {len(result.lineages)} lineages, {len(result.segments)} segments")
+    sw_min = args.smallworld_min_size if args.smallworld_min_size > 0 else 10 ** 9
+    seg = compute_segment_features(
+        cache, result, inter_thresh=args.inter_thresh,
+        n_rand_smallworld=args.n_rand, smallworld_min_size=sw_min, seed=args.seed,
+    )
+    if args.min_seg_duration > 1 and not seg.empty:
+        seg = seg[seg["duration"] >= args.min_seg_duration].reset_index(drop=True)
+    if not seg.empty:
+        scored = seg["n_smallworld_snapshots"] > 0
+        print(f"segments: {len(seg)}; left-censored {int(seg['left_censored'].sum())}, "
+              f"right-censored {int(seg['right_censored'].sum())}")
+        if args.smallworld_min_size > 0:
+            s = seg.loc[scored, "mean_smallworld_S"]
+            if len(s):
+                print(f"small-world S (segments with >= {args.smallworld_min_size} chains): "
+                      f"{len(s)} scored, median {s.median():.2f}, range {s.min():.2f}-{s.max():.2f}")
+            else:
+                print(f"small-world S: no segment reached {args.smallworld_min_size} chains")
+    _write_csv(seg, args.out, "segment features")
+    if args.per_lineage:
+        _write_csv(compute_lineage_features(seg), args.per_lineage, "lineage features")
+    if args.timeseries:
+        ids = None
+        if args.segments:
+            ids = [x for x in args.segments.replace(",", " ").split() if x]
+        ts = segment_timeseries(
+            cache, result, inter_thresh=args.inter_thresh, segment_ids=ids,
+            smallworld_min_size=(args.smallworld_min_size if args.smallworld_min_size > 0 else None),
+            n_rand_smallworld=args.n_rand, seed=args.seed,
+        )
+        _write_csv(ts, args.timeseries, "per-frame records")
+    if args.routes:
+        routes = root_target_routes(result, large_size=args.large_size)
+        print(f"targets : {routes.attrs['n_targets']} target segments; first "
+              f"{routes.attrs['first_target']} at frame index {routes.attrs['first_target_start_idx']}")
+        if len(routes):
+            on = routes[routes["reaches_target"]]
+            print(f"roots   : {len(routes)}; {len(on)} reach a target, "
+                  f"{int(on['reaches_first_target'].sum())} the first one, "
+                  f"{int(on['merged_with_outside_large'].fillna(False).astype(bool).sum())} "
+                  "by joining a large cluster they did not build")
+        _write_csv(routes, args.routes, "root routes")
+    return 0
+
+
+def _cmd_compare_roots(args) -> int:
+    """Same roots, same fates? Two analyses of one system compared root by root."""
+    from .cache_io import load_cache
+    from .lineage import build_lineages_from_cache, compare_root_fates, match_roots
+    from .models import TargetStateConfig
+
+    def build(path, n_t, tau):
+        cache = load_cache(path)
+        if args.stride > 1:
+            from .cache_io import subset_cache_by_indices
+            cache = subset_cache_by_indices(cache, list(range(0, len(cache.frames), args.stride)))
+        frac = args.other_frac if args.other_frac is not None else 0.30
+        return build_lineages_from_cache(
+            cache, inter_thresh=args.other_inter_thresh or args.inter_thresh,
+            cluster_min_size=args.cluster_min_size,
+            overlap_min=args.other_overlap_min, parent_frac_min=frac, child_frac_min=frac,
+            target_config=TargetStateConfig(min_size=n_t, min_duration=tau,
+                                            min_contribution=args.min_contribution),
+        )
+
+    ref = load_cache(args.reference)
+    ref_result = build_lineages_from_cache(
+        ref, inter_thresh=args.inter_thresh, cluster_min_size=args.cluster_min_size,
+        target_config=_target_config(args),
+    )
+    other_tau = args.other_min_duration if args.other_min_duration else args.min_duration
+    other_nt = args.other_min_size if args.other_min_size else args.min_size
+    oth_result = build(args.other or args.reference, other_nt, other_tau)
+    tol = args.tol if args.tol is not None else max(args.stride, 5)
+    summary = compare_root_fates(ref_result, oth_result, tol=tol)
+    print(f"matching: identical chain set at birth, birth frames within {tol}")
+    for key, val in summary.items():
+        print(f"  {key:<22s} {val}")
+    if args.out:
+        _write_csv(match_roots(ref_result, oth_result, tol=tol), args.out, "matched roots")
     return 0
 
 
@@ -1241,7 +1342,72 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--directed-out", default=None, metavar="CSV",
                    help="write the directed fate of every root (cluster of the first "
                         "frame or later birth; forward descendants only) to CSV")
+    p.add_argument("--routes-out", default=None, metavar="CSV",
+                   help="write how each root reaches the target (see 'coana features --routes')")
     p.set_defaults(func=_cmd_lineage)
+
+    p = sub.add_parser(
+        "features",
+        help="per-oligomer record: features, contact network, frame-by-frame series",
+        description="One row per segment of the lineage graph: size, lifetime and "
+        "censoring, contacts and radius of gyration at formation, at the end and on "
+        "average, contact persistence, chain exchange, and the small-world index "
+        "S = (C/C_r)/(L/L_r) of the chain contact network with its terms (ER null, "
+        "Humphries and Gurney 2008). Optional: per-lineage aggregates, the per-frame "
+        "record of chosen segments, and how each root reaches the target.",
+    )
+    p.add_argument("cache")
+    p.add_argument("--species", default=None,
+                   help="species spec; read from the cache when omitted")
+    add_lineage_args(p)
+    p.add_argument("--smallworld-min-size", type=int, default=8, metavar="N",
+                   help="score small-worldness in frames where the oligomer has at least "
+                        "N chains (default 8; 0 switches it off)")
+    p.add_argument("--n-rand", type=int, default=20,
+                   help="random graphs per small-world score (default 20)")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--min-seg-duration", type=int, default=1, metavar="N",
+                   help="write only segments lasting at least N frames")
+    p.add_argument("-o", "--out", default=None, metavar="CSV", help="segment features")
+    p.add_argument("--per-lineage", default=None, metavar="CSV", help="lineage aggregates")
+    p.add_argument("--timeseries", default=None, metavar="CSV",
+                   help="per-frame record (size, contacts, density, degree, Rg, S)")
+    p.add_argument("--segments", default=None, metavar="IDS",
+                   help="restrict --timeseries to these segment ids, e.g. 'seg281,seg297'")
+    p.add_argument("--routes", default=None, metavar="CSV",
+                   help="route of each root to the target (own growth or joining a "
+                        "large cluster it did not build)")
+    p.add_argument("--large-size", type=int, default=None,
+                   help="size of an outside cluster counted as large in --routes "
+                        "(default: the target size)")
+    p.set_defaults(func=_cmd_features)
+
+    p = sub.add_parser(
+        "compare-roots",
+        help="are the on-pathway roots of two analyses the same roots?",
+        description="Match the roots of two analyses of one system (another cutoff "
+        "cache, a stride, another target rule) by identical chain set at birth and "
+        "birth frame within a tolerance, and count how many on-pathway roots are "
+        "the same, new, lost or reclassified.",
+    )
+    p.add_argument("reference", help="reference cache")
+    p.add_argument("--other", default=None,
+                   help="second cache (default: the reference cache again)")
+    add_lineage_args(p)
+    p.add_argument("--stride", type=int, default=1, help="analyse every N-th frame of --other")
+    p.add_argument("--other-min-size", type=int, default=None)
+    p.add_argument("--other-min-duration", type=int, default=None)
+    p.add_argument("--other-inter-thresh", type=int, default=None,
+                   help="contact threshold of the second analysis")
+    p.add_argument("--other-overlap-min", type=int, default=1,
+                   help="chains shared for a parent-child link in the second analysis")
+    p.add_argument("--other-frac", type=float, default=None,
+                   help="inheritance fraction (parent and child) of the second analysis")
+    p.add_argument("--tol", type=int, default=None,
+                   help="birth-frame tolerance in frame numbers (default max(stride, 5))")
+    p.add_argument("-o", "--out", default=None, metavar="CSV",
+                   help="the second analysis's roots with their matched reference root")
+    p.set_defaults(func=_cmd_compare_roots)
 
     p = sub.add_parser(
         "mechanism",

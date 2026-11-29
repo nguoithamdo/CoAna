@@ -170,6 +170,7 @@ catalytic, passenger, promoting, or bystander.
 | 27 Oct 2026 | 3.7.0 | All versions relicensed under the LGPL-2.1-or-later; `coana citations` |
 | 20 Nov 2026 | 3.8.0 | Per-oligomer and per-lineage contact chemistry |
 | 25 Nov 2026 | 3.8.1 | README links fixed for the PyPI page |
+| 29 Nov 2026 | 3.9.0 | Root routes and root matching, per-oligomer record with small-world terms, `coana features` |
 
 ---
 

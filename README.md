@@ -103,6 +103,8 @@ coana hotspots  cache.npz --species-a aSyn --species-b Ab40 \
 coana converged cache.npz --all           # Geweke + drift; exit 1 if not converged
 coana lineage   cache.npz --min-size 10 --lineage-min-duration 50 --sweep 6,8,10,12
 coana mechanism cache.npz --guest Ab40    # incorporated / catalytic / passenger / ...
+coana features  cache.npz -o seg.csv --timeseries frames.csv --routes routes.csv
+coana compare-roots cache.npz --other cache_cut7.5.npz   # same on-pathway roots?
 coana compare   runs/*/cache.npz --descriptor-regex "(?P<cond>[0-9.]+[a-z]+)_(?P<ff>[a-z]+)/" \
                 --group-by cond            # warns when a group mixes force fields
 coana export    cache.npz --what both --composition-states --out-dir gexf/
@@ -116,6 +118,8 @@ coana export    cache.npz --what both --composition-states --out-dir gexf/
 | `converged` | Has this observable reached a steady state, with an error bar that respects autocorrelation? |
 | `lineage` | Are the on-pathway lineages the mixed ones? (+ warnings, persistence floor, target-size sweep) |
 | `mechanism` | Is the guest incorporated into the product, catalytic, a passenger, or a bystander? |
+| `features` | What is each oligomer like, frame by frame: size, contacts, Rg, small-world S of its contact network; how did each root reach the target? |
+| `compare-roots` | Are the on-pathway roots of two analyses (cutoff, stride, rule) the same roots? |
 | `compare` | One row per run, grouped safely — flags descriptors that vary inside a group |
 | `export` | Lineage graph and state-transition network as GEXF for Gephi |
 
