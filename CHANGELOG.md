@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Lifetimes and competing ends** (`oligomer_analysis.survival`, CLI
+  `coana survival`). `segment_lifetimes` gives one row per segment with its
+  lifetime, how it ended (merge, split, death, rearrangement) and its
+  censoring: still present in the last frame is right-censored; present in the
+  first frame (unknown start) is left out of lifetime estimates by default.
+  `lifetime_survival` gives the Kaplan-Meier survival (Greenwood SE, log-log
+  band), the Nelson-Aalen cumulative hazard and the Aalen-Johansen cumulative
+  incidence of each end, optionally stratified by size at formation or lineage
+  label with a log-rank test, and the median lifetime with confidence limits
+  and the restricted mean.
+- **Per-size event rates**: `size_event_rates` counts, for each size n, the
+  frame intervals spent at n and how often an n-mer grows, shrinks, merges,
+  splits, dissolves or rearranges, with rates and exact Poisson limits.
+- **Time to target**: `time_to_target` and `target_incidence` give, per root,
+  the time from birth to the target size, with dissolution as the competing
+  outcome and roots still alive without a target censored.
+- Generic estimators `kaplan_meier` (with delayed entry), `aalen_johansen`,
+  `logrank_test` and `survival_summary` for any durations.
+- **Root matching with overlapping chain sets**: `match_roots`,
+  `compare_root_fates` and `coana compare-roots` take `min_jaccard` /
+  `--min-jaccard`. Below 1, roots whose chain sets at birth have a Jaccard index
+  of at least that value are paired one to one (largest overlap first, then
+  nearest birth) and the table gains `chain_jaccard`. The default, 1, keeps the
+  exact matching and output of 3.9.0.
+
 ## 3.9.0 — 2026-11-29
 
 Every analysis of the CoAna application note is now a library function or a

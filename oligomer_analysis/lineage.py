@@ -1284,20 +1284,52 @@ def _root_table(result) -> "pd.DataFrame":
     )
 
 
-def match_roots(reference, other, *, tol: int = 5) -> "pd.DataFrame":
+def match_roots(reference, other, *, tol: int = 5, min_jaccard: float = 1.0) -> "pd.DataFrame":
     """Pair the roots of two analyses of the same system (another setting, cutoff or stride).
 
     A root of ``other`` matches a root of ``reference`` when both have exactly
     the same chains at birth and their birth frames (original frame numbers)
-    differ by at most ``tol``; the nearest such root is taken.  No looser
-    matching is attempted, so an unmatched root is reported as such.  Use
-    ``tol >= stride`` when ``other`` samples every ``stride``-th frame, since a
-    birth is seen only at the next sampled frame.
+    differ by at most ``tol``; the nearest such root is taken (several roots of
+    ``other`` may then share one reference root).  Use ``tol >= stride`` when
+    ``other`` samples every ``stride``-th frame, since a birth is seen only at
+    the next sampled frame.
+
+    With ``min_jaccard < 1`` the chain sets need only overlap: a pair qualifies
+    when the Jaccard index |A & B| / |A | B| of the two chain sets at birth is at
+    least ``min_jaccard`` (and above 0) and the births are within ``tol``.  Pairs
+    are then assigned one to one, the largest overlap first and, among equal
+    overlaps, the nearest birth; the table gains ``chain_jaccard`` (NaN when
+    unmatched).  Useful when a cutoff or stride change adds or drops a chain at
+    the moment of birth.  The default, 1, is the exact matching above.
 
     Returns the directed-fate table of ``other`` with ``chains``,
     ``birth_frame``, ``ref_root_id`` and ``ref_fate`` (empty when unmatched).
     """
     ref, oth = _root_table(reference), _root_table(other)
+    if min_jaccard < 1.0:
+        # looser matching (min_jaccard < 1): chain sets overlap with Jaccard index >= min_jaccard;
+        # pairs are assigned one to one, best overlap first, then nearest birth.
+        pairs = []
+        for j, r in oth.iterrows():
+            a = set(r["chains"])
+            for i, q in ref.iterrows():
+                d = abs(int(q["birth_frame"]) - int(r["birth_frame"]))
+                b = set(q["chains"])
+                jac = len(a & b) / len(a | b) if (a | b) else 0.0
+                if d <= int(tol) and jac > 0 and jac >= float(min_jaccard):
+                    pairs.append((-jac, d, j, i))
+        pairs.sort()
+        used_o, used_r, best = set(), set(), {}
+        for negj, d, j, i in pairs:
+            if j not in used_o and i not in used_r:
+                used_o.add(j)
+                used_r.add(i)
+                best[j] = (i, -negj)
+        return oth.assign(
+            ref_root_id=[ref.at[best[j][0], "root_id"] if j in best else "" for j in oth.index],
+            ref_fate=[ref.at[best[j][0], "fate"] if j in best else "" for j in oth.index],
+            chain_jaccard=[best[j][1] if j in best else float("nan") for j in oth.index],
+        )
     index = {}
     for i, r in ref.iterrows():
         index.setdefault(r["chains"], []).append((int(r["birth_frame"]), i))
@@ -1315,7 +1347,7 @@ def match_roots(reference, other, *, tol: int = 5) -> "pd.DataFrame":
     return oth.assign(ref_root_id=ref_ids, ref_fate=ref_fates)
 
 
-def compare_root_fates(reference, other, *, tol: int = 5) -> Dict[str, float]:
+def compare_root_fates(reference, other, *, tol: int = 5, min_jaccard: float = 1.0) -> Dict[str, float]:
     """Are the on-pathway roots of two analyses the same roots? (see :func:`match_roots`)
 
     Matched roots are counted as sets of reference roots.  Fields: ``roots`` and
@@ -1329,7 +1361,7 @@ def compare_root_fates(reference, other, *, tol: int = 5) -> Dict[str, float]:
     hold; and the number of lineages that hold the on-pathway roots of ``other``.
     """
     ref = _root_table(reference)
-    m = match_roots(reference, other, tol=tol)
+    m = match_roots(reference, other, tol=tol, min_jaccard=min_jaccard)
     ref_on = set(ref.loc[ref["fate"] == "on-pathway", "root_id"]) if len(ref) else set()
     on = m[m["fate"] == "on-pathway"] if len(m) else m
     matched_on = {r for r in on["ref_root_id"] if r} if len(on) else set()

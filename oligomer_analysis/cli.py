@@ -789,12 +789,69 @@ def _cmd_compare_roots(args) -> int:
     other_nt = args.other_min_size if args.other_min_size else args.min_size
     oth_result = build(args.other or args.reference, other_nt, other_tau)
     tol = args.tol if args.tol is not None else max(args.stride, 5)
-    summary = compare_root_fates(ref_result, oth_result, tol=tol)
-    print(f"matching: identical chain set at birth, birth frames within {tol}")
+    mj = args.min_jaccard
+    summary = compare_root_fates(ref_result, oth_result, tol=tol, min_jaccard=mj)
+    rule = ("identical chain set at birth" if mj >= 1.0
+            else f"chain sets at birth with Jaccard index >= {mj:g}, one to one")
+    print(f"matching: {rule}, birth frames within {tol}")
     for key, val in summary.items():
         print(f"  {key:<22s} {val}")
     if args.out:
-        _write_csv(match_roots(ref_result, oth_result, tol=tol), args.out, "matched roots")
+        _write_csv(match_roots(ref_result, oth_result, tol=tol, min_jaccard=mj), args.out, "matched roots")
+    return 0
+
+
+def _cmd_survival(args) -> int:
+    """Lifetimes, competing ends, per-size event rates and time to the target."""
+    from .cache_io import load_cache
+    from .lineage import build_lineages_from_cache
+    from .survival import (END_CAUSES, lifetime_survival, segment_lifetimes, size_event_rates,
+                           target_incidence, time_to_target)
+
+    cache = load_cache(args.cache)
+    smap = None
+    if args.species or cache.meta.get("species"):
+        smap = _species_map(cache, args.species)
+    result = build_lineages_from_cache(
+        cache, inter_thresh=args.inter_thresh, cluster_min_size=args.cluster_min_size,
+        target_config=_target_config(args), species_map=smap,
+    )
+    dt = args.dt
+    unit = args.time_unit
+    life = segment_lifetimes(result, dt=dt)
+    print(f"built   : {len(result.lineages)} lineages, {len(life)} segments; "
+          f"{int(life['left_censored'].sum())} present in the first frame "
+          f"({'kept' if args.include_left_censored else 'left out of lifetimes'}), "
+          f"{int((~life['observed']).sum())} still present at the end (censored)")
+    bins = [int(x) for x in args.size_bins.replace(",", " ").split()] if args.size_bins else None
+    km = lifetime_survival(life, by=args.by, size_bins=bins,
+                           include_left_censored=args.include_left_censored, alpha=args.alpha)
+    for g, s in km.attrs["groups"].items():
+        ends = ", ".join(f"{c} {s['ends_' + c]}" for c in END_CAUSES)
+        print(f"lifetime [{g}]: n {s['n']} ({ends}, censored {s['censored']}); median "
+              f"{s['median']:g} {unit} [{s['median_ci_lower']:g}, {s['median_ci_upper']:g}], "
+              f"restricted mean {s['restricted_mean']:.3g} {unit} up to {s['tau']:g}")
+    if "logrank" in km.attrs:
+        lr = km.attrs["logrank"]
+        print(f"log-rank: chi2 {lr['chi2']:.2f}, df {lr['df']}, p {lr['p_value']:.3g}")
+    _write_csv(km, args.out, "survival and cumulative incidence")
+    _write_csv(life, args.lifetimes, "segment lifetimes")
+    if args.rates:
+        _write_csv(size_event_rates(result, dt=dt, alpha=args.alpha), args.rates, "per-size event rates")
+    if args.target:
+        inc = target_incidence(result, dt=dt, event=args.target_event,
+                               include_first_frame=args.include_left_censored)
+        a = inc.attrs
+        last = inc.iloc[-1] if len(inc) else None
+        print(f"target  : {a['roots']} roots; {a['target']} reach it, {a['dissolved']} dissolve, "
+              f"{a['censored']} censored" + (
+                  f"; by {last['time']:g} {unit}: P(target) {last['cif_target']:.3f}, "
+                  f"P(dissolved) {last['cif_dissolved']:.3f}" if last is not None else ""))
+        _write_csv(inc, args.target, "time-to-target incidence")
+        if args.target_roots:
+            _write_csv(time_to_target(result, dt=dt, event=args.target_event,
+                                      include_first_frame=args.include_left_censored),
+                       args.target_roots, "time to target per root")
     return 0
 
 
@@ -1405,9 +1462,51 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="inheritance fraction (parent and child) of the second analysis")
     p.add_argument("--tol", type=int, default=None,
                    help="birth-frame tolerance in frame numbers (default max(stride, 5))")
+    p.add_argument("--min-jaccard", type=float, default=1.0, metavar="J",
+                   help="match roots whose chain sets at birth have a Jaccard index of at "
+                        "least J, one to one, largest overlap first (default 1: identical sets)")
     p.add_argument("-o", "--out", default=None, metavar="CSV",
                    help="the second analysis's roots with their matched reference root")
     p.set_defaults(func=_cmd_compare_roots)
+
+    p = sub.add_parser(
+        "survival",
+        help="oligomer lifetimes, competing ends, per-size rates, time to the target",
+        description="Censoring-aware lifetimes of the segments of the lineage graph: "
+        "Kaplan-Meier survival (Greenwood SE, log-log band), Nelson-Aalen cumulative "
+        "hazard and the cumulative incidence of each way of ending (merge, split, "
+        "dissolution, rearrangement; Aalen-Johansen). Segments still present in the "
+        "last frame are right-censored; those present in the first frame have an "
+        "unknown start and are left out unless --include-left-censored. Optional: "
+        "per-size event rates with Poisson limits, and per root the incidence of "
+        "reaching the target versus dissolving.",
+    )
+    p.add_argument("cache")
+    p.add_argument("--species", default=None,
+                   help="species spec; read from the cache when omitted")
+    add_lineage_args(p)
+    p.add_argument("--dt", type=float, default=1.0,
+                   help="time per analysed frame (default 1: times in frames)")
+    p.add_argument("--time-unit", default="frames", help="label of the time unit in the printout")
+    p.add_argument("--by", default=None, metavar="COLUMN",
+                   help="stratify lifetimes by a column of the lifetime table, e.g. lineage_label")
+    p.add_argument("--size-bins", default=None, metavar="EDGES",
+                   help="stratify by size at formation, e.g. '2,5,10' gives 2-4, 5-9, 10+")
+    p.add_argument("--include-left-censored", action="store_true",
+                   help="keep segments (and roots) present in the first frame")
+    p.add_argument("--alpha", type=float, default=0.05, help="1 - confidence level (default 0.05)")
+    p.add_argument("-o", "--out", default=None, metavar="CSV",
+                   help="survival, cumulative hazard and cumulative incidence per time")
+    p.add_argument("--lifetimes", default=None, metavar="CSV", help="one row per segment")
+    p.add_argument("--rates", default=None, metavar="CSV", help="event rates per size")
+    p.add_argument("--target", default=None, metavar="CSV",
+                   help="incidence of reaching the target versus dissolving, per root")
+    p.add_argument("--target-roots", default=None, metavar="CSV",
+                   help="with --target: time to target or dissolution of each root")
+    p.add_argument("--target-event", choices=("threshold", "start"), default="threshold",
+                   help="target time: first frame with the target size (default) or start "
+                        "of the target segment")
+    p.set_defaults(func=_cmd_survival)
 
     p = sub.add_parser(
         "mechanism",

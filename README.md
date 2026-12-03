@@ -105,6 +105,7 @@ coana lineage   cache.npz --min-size 10 --lineage-min-duration 50 --sweep 6,8,10
 coana mechanism cache.npz --guest Ab40    # incorporated / catalytic / passenger / ...
 coana features  cache.npz -o seg.csv --timeseries frames.csv --routes routes.csv
 coana compare-roots cache.npz --other cache_cut7.5.npz   # same on-pathway roots?
+coana survival  cache.npz --dt 0.001 --size-bins 2,5,10 -o km.csv --rates rates.csv --target tt.csv
 coana compare   runs/*/cache.npz --descriptor-regex "(?P<cond>[0-9.]+[a-z]+)_(?P<ff>[a-z]+)/" \
                 --group-by cond            # warns when a group mixes force fields
 coana export    cache.npz --what both --composition-states --out-dir gexf/
@@ -119,7 +120,8 @@ coana export    cache.npz --what both --composition-states --out-dir gexf/
 | `lineage` | Are the on-pathway lineages the mixed ones? (+ warnings, persistence floor, target-size sweep) |
 | `mechanism` | Is the guest incorporated into the product, catalytic, a passenger, or a bystander? |
 | `features` | What is each oligomer like, frame by frame: size, contacts, Rg, small-world S of its contact network; how did each root reach the target? |
-| `compare-roots` | Are the on-pathway roots of two analyses (cutoff, stride, rule) the same roots? |
+| `compare-roots` | Are the on-pathway roots of two analyses (cutoff, stride, rule) the same roots? (`--min-jaccard` for overlapping chain sets) |
+| `survival` | How long does an oligomer live, how does it end (merge, split, dissolution), how fast does an n-mer change, and how likely is a root to reach the target before it dissolves — with censoring handled? |
 | `compare` | One row per run, grouped safely — flags descriptors that vary inside a group |
 | `export` | Lineage graph and state-transition network as GEXF for Gephi |
 
