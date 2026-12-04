@@ -35,6 +35,7 @@ VERSION_DOIS: Dict[str, str] = {
     "3.8.0": "10.5281/zenodo.24400562",
     "3.8.1": "10.5281/zenodo.24544622",
     "3.9.0": "10.5281/zenodo.24814784",
+    "3.10.0": "10.5281/zenodo.24835731",
 }
 
 #: The original CoAna methodology paper. None until it is published.
