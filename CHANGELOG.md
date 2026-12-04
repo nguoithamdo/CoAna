@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 3.10.0 — 2026-12-04
+
+How long oligomers live, how they end, and how long a root takes to reach the
+target, with censoring handled; root matching that tolerates small differences
+in chain sets. No default or existing output changed.
 
 ### Added
 
