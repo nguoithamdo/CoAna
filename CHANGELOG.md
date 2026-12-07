@@ -10,6 +10,9 @@
   command list, the test count and the API index corrected; two references to
   example pages that are not in the repository removed.
 - README: a "New in 3.9 and 3.10" section; `examples/run_survival_analysis.py`.
+- `oligomer_analysis/coanapure/README.md` lists what changed in the engine
+  since 1.1 (native XTC, process parallelism, checkpoints, the no-box rule,
+  memory); `docs/lineage_timeline/README.md` no longer says a page is shipped.
 
 ## 3.10.0 — 2026-12-04
 

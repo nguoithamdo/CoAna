@@ -4,8 +4,8 @@ A time-ordered, interactive view of the split/merge lineage graph — the same
 nodes and edges a force-directed lineage plot shows, but positioned on a real
 frame axis so events read left to right in the order they happened.
 
-**Output:** `LINEAGE_TIMELINE.html` at the project root. One self-contained
-file; open it straight from disk.
+**Output:** one self-contained HTML file; open it straight from disk. The page
+is built from your cache and is not shipped with the package.
 
 ## Build one for your own data
 
@@ -40,14 +40,14 @@ generate_lineage_timeline("my_cache.npz", "MY_TIMELINE.html",
                           frame_lo=640, frame_hi=820, inter_thresh=1)
 ```
 
-## Regenerate the shipped page
+## The two-step form
 
 The two-step form keeps the intermediate JSON, which is useful for diffing two
 runs or feeding a different renderer:
 
 ```bash
 python docs/lineage_timeline/export_lineage_timeline.py   # cache  -> out/lineage_timeline.json
-python docs/lineage_timeline/build_timeline_html.py       # json   -> LINEAGE_TIMELINE.html
+python docs/lineage_timeline/build_timeline_html.py       # json   -> LINEAGE_TIMELINE.html (project root)
 node   docs/lineage_timeline/smoke_test.js                # 29 checks against the built page
 ```
 

@@ -1,16 +1,34 @@
-# CoAnaPure 1.1
+# CoAnaPure
 
 A pure-NumPy/SciPy re-implementation of **Stage A** (the expensive,
-trajectory-facing precomputation) for the oligomer-analysis toolkit. CoAnaPure
-removes the hard dependency on **MDAnalysis** by re-implementing exactly the
-pieces the original `oligomer_analysis.precompute` used.
+trajectory-facing precomputation) for CoAna. CoAnaPure removes the hard
+dependency on **MDAnalysis** by re-implementing exactly the pieces the
+original `oligomer_analysis.precompute` used.
 
-## What's new in 1.1
+**Current engine: CoAnaPure 1.3 (coana 3.10.0).** This file was written for
+engine 1.1 and keeps its measurements. What has changed since is listed first;
+the user-facing description of Stage A is section 4 of
+[GUIDE.md](https://github.com/nguoithamdo/CoAna/blob/main/GUIDE.md).
+
+## Since 1.1
+
+| Change | Where |
+| --- | --- |
+| **XTC is read natively** (pure-Python decompressor; the slowest reader, so convert to TRR for repeated heavy use) | `xtc_io.py` |
+| **Process-parallel frames** (`parallel="process"`, PDB with the byte-offset index), progress and ETA lines, **checkpoint and resume** | `precompute_cache_pure` |
+| **Atom selections** (`cfg.selection`) and **unequal monomers** (`segment_mode="atom_counts"`, or `--species` on the command line) | `selection.py`, `precompute_pure.py` |
+| **Optional extras stored at Stage A**: contact chemistry (`contact_classes`, per chain pair since coana 3.8) and residue-resolved cross-species maps (`hotspot_blocks`) | `precompute_pure.py` |
+| **Contact rule**: `contact_mode="residue_cog"` (default) or `"min_atom"` | `precompute_pure.py` |
+| **A trajectory without a box is no longer silent** (coana 3.6): `NoBoxWarning` from Python, and `coana precompute` refuses unless `--broadcast-box`, `--fallback-box` or `--allow-no-box` is given | `precompute_pure.py`, `cli.py` |
+| **Warning when the cutoff is not below half the smallest box height** (coana 3.8), the limit below which the minimum-image search is exact | `pbc.py` |
+| **Memory**: coordinates are streamed, but every frame's chain contact map is kept until the cache is written, so memory grows with the number of frames and the square of the number of chains | `precompute_cache_pure` |
+
+## What was new in 1.1
 
 | # | Feature | Where |
 | --- | --- | --- |
 | 1 | **Non-periodic cell list**: the box-less neighbour search no longer falls back to O(N^2) without scipy | `neighbors.py` |
-| 2 | **Constant-memory streaming**: frames are parsed and consumed one at a time; peak RSS no longer grows with trajectory length | `PDBFrameStream`, `precompute_cache_pure` |
+| 2 | **Streaming**: frames are parsed and consumed one at a time, so coordinates are never loaded whole (the contact maps are kept; see "Since 1.1") | `PDBFrameStream`, `precompute_cache_pure` |
 | 3 | **Random access**: a model byte-offset index (`build_model_index`) lets sparse frame subsets seek directly instead of parsing the file prefix | `PDBModelIndex` |
 | 4 | **GRO and TRR readers** (pure NumPy, nm -> angstrom): `.gro` single/multi-frame, `.trr` with a `.pdb`/`.gro` topology; XTC via `gmx trjconv -f traj.xtc -o traj.trr` | `gro_io.py`, `trr_io.py` |
 | 5 | **Threaded frame loop**: `cfg.n_jobs` (joblib convention, `-1` = all CPUs) runs contact computation on a thread pool fed by the streaming parser | `precompute_cache_pure` |
@@ -31,7 +49,7 @@ The output cache format (`.npz`) is **unchanged**, so every downstream module
 
 ## Why
 
-- **No MDAnalysis install** needed to build caches -- only `numpy`.
+- **No MDAnalysis install** needed to build caches -- only `numpy` and `scipy`.
 - **Transparent geometry**: PBC minimum image and the neighbour search are plain,
   readable NumPy you can audit and modify.
 - **Validated**: `coanapure.benchmark` runs both engines on the same trajectory
@@ -132,8 +150,10 @@ Consequently, a typical Martini trajectory PDB -- many models, one top-of-file
 `CRYST1` -- is processed by the original pipeline **without periodic boundaries**.
 
 CoAnaPure reproduces this exactly by default (`broadcast_box=False`) so its cache
-is bit-comparable with the original. For new, physically-correct analyses pass
-`broadcast_box=True` to apply the single `CRYST1` box to every frame:
+is bit-comparable with the original, and warns with `NoBoxWarning` because the
+contacts are then computed without periodic boundaries. For new,
+physically-correct analyses pass `broadcast_box=True` to apply the single
+`CRYST1` box to every frame:
 
 ```python
 precompute_cache_pure(cfg, out_npz="cache_pbc.npz", broadcast_box=True)
@@ -145,10 +165,11 @@ precompute_cache_pure(cfg, out_npz="cache_pbc.npz", broadcast_box=True)
 - GRO topology and/or trajectory (single- or multi-frame, as written by
   `gmx trjconv -o out.gro`); coordinates converted nm -> angstrom.
 - TRR trajectory (float or double precision) with a PDB or GRO topology.
-- XTC is intentionally not parsed (lossy 3dfcoord decompression); convert first:
-  `gmx trjconv -f traj.xtc -s topol.tpr -o traj.trr`.
-- Segmentation modes: `atom_blocks`, `residue_blocks`, and `mdanalysis`
-  (unique-chain-id grouping, including the reused-chain-id merging behaviour).
+- XTC trajectory with a PDB or GRO topology (read natively; slow, so for
+  repeated use convert once: `gmx trjconv -f traj.xtc -s topol.tpr -o traj.trr`).
+- Segmentation modes: `atom_blocks`, `residue_blocks`, `atom_counts` (unequal
+  monomers) and `mdanalysis` (unique-chain-id grouping, including the
+  reused-chain-id merging behaviour).
 - Orthorhombic and triclinic boxes (orthorhombic matches MDAnalysis bit-for-bit;
   triclinic uses a 27-image minimum-image search).
 
