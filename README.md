@@ -127,9 +127,60 @@ coana export    cache.npz --what both --composition-states --out-dir gexf/
 
 `--contact-classes` and `--hotspot-blocks` must be requested at Stage A (residue
 identity is gone once contacts are binned to chains); everything else works on
-any existing cache. Section 17 of [GUIDE.md](https://github.com/nguoithamdo/CoAna/blob/main/GUIDE.md) walks through each command
-with a worked synthetic example; `tests/test_v34_features.py` holds the
-hand-derived expectations they are verified against.
+any existing cache. [GUIDE.md](https://github.com/nguoithamdo/CoAna/blob/main/GUIDE.md) walks through each command
+with a worked example on a designed system: section 17 for mixed systems and
+mechanism, section 18 for `features` and `compare-roots`, section 19 for
+`survival`. The tests hold the hand-derived expectations they are verified
+against (`tests/test_v34_features.py`, `tests/test_v390_features.py`,
+`tests/test_survival.py`).
+
+## New in 3.9 and 3.10: each oligomer's record, lifetimes and rates
+
+```bash
+# 3.9: one row per oligomer, its record frame by frame, and how each root reached the target
+coana features cache.npz -o seg.csv --timeseries frames.csv --routes routes.csv
+
+# 3.9: do two analyses of one run (cutoff, stride, target rule) find the same on-pathway roots?
+# 3.10: --min-jaccard also pairs roots whose chain sets at birth overlap
+coana compare-roots cache.npz --other cache_cut7.5.npz --min-jaccard 0.7
+
+# 3.10: lifetimes with censoring, how oligomers end, rates per size, time to the target
+coana survival cache.npz --dt 1 --time-unit ns --size-bins 2,5,10 \
+    -o km.csv --lifetimes life.csv --rates rates.csv --target tt.csv
+```
+
+- **Lifetimes that respect censoring.** An oligomer still present in the last
+  frame has lasted *at least* that long. `coana survival` gives the
+  Kaplan–Meier survival curve with a confidence band, the median lifetime and
+  the restricted mean, and a log-rank test between size classes or fate
+  classes.
+- **How an oligomer ends.** Merging, splitting, dissolving and rearranging
+  compete; the cumulative incidence of each (Aalen–Johansen) adds up with the
+  survival to 1.
+- **Rates per size.** How often an n-mer grows, shrinks, merges, splits or
+  dissolves per unit time spent at that size, with exact Poisson limits, so a
+  rate from one event is not mistaken for a measurement.
+- **Time to the target.** Per root, the probability of having reached the
+  target size by time t, with dissolution as the competing outcome.
+
+The same from Python:
+
+```python
+from coana import (
+    load_cache, TargetStateConfig, build_lineages_from_cache,
+    lifetime_survival, size_event_rates, target_incidence, root_target_routes,
+)
+
+cache = load_cache("cache.npz")
+result = build_lineages_from_cache(
+    cache, inter_thresh=1, cluster_min_size=2,
+    target_config=TargetStateConfig(min_size=10, min_duration=5, min_contribution=0.70),
+)
+km     = lifetime_survival(result, dt=1.0, size_bins=[2, 5, 10])
+rates  = size_event_rates(result, dt=1.0)
+target = target_incidence(result, dt=1.0)
+routes = root_target_routes(result)
+```
 
 ## Scientific principle
 

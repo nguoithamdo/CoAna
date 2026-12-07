@@ -1,16 +1,28 @@
-# CoAnaPure User Guide
+# CoAna User Guide
 
-**Package:** `oligomer-analysis` 3.5.1 · **Engine:** CoAnaPure 1.3 · **Guide date:** 2026-10-09
+**Package:** `coana` 3.10.0 · **Engine:** CoAnaPure 1.3 · **Guide date:** 2026-12-07
 
 A complete, example-driven guide to the toolkit: from a raw MD trajectory to
 oligomer contact maps, aggregation-pathway tracking, split/merge-aware lineage
-and fate analysis, publication figures, and the one-command HTML report.
-Numbers quoted in this guide come from a reference dataset (a Martini system
-of 128 monomers × 83 beads, 1956 frames), produced with exactly the code shown
-next to them.
+and fate analysis, lifetimes and rates, publication figures, and the
+one-command HTML report. Numbers quoted in sections 3–14 come from a reference
+dataset (a Martini system of 128 monomers × 83 beads, 1956 frames), produced
+with the code shown next to them when those sections were written (3.5.1).
+Sections 17–19 use small designed systems whose answers are known by
+construction.
 
 > This guide is about *using* the toolkit. Section 14 covers running on a
 > SLURM cluster.
+
+**New since 3.5.1** (CHANGELOG.md has the full list):
+
+| Version | What changed for a user | Where |
+|---|---|---|
+| 3.6 | The package is `coana` (`import coana`; `import oligomer_analysis` still works). Stage A refuses a trajectory without a periodic box | §2, §4.4 |
+| 3.7 | LGPL-2.1-or-later; `coana citations`; caches load without pickle | §2 |
+| 3.8 | Contact chemistry of each oligomer and lineage; warning when the cutoff reaches half the box height | §17.3, §4.4 |
+| 3.9 | `coana features` (per-oligomer record, small-world terms), root routes, `coana compare-roots` | §18 |
+| 3.10 | `coana survival`: lifetimes, competing ends, per-size rates, time to target; root matching by Jaccard index | §19, §18.3 |
 
 ---
 
@@ -33,7 +45,9 @@ next to them.
 15. [Validation and reliability](#15-validation-and-reliability)
 16. [Troubleshooting and FAQ](#16-troubleshooting-and-faq)
 17. [Mixed systems and mechanism (v3.4)](#17-mixed-systems-and-mechanism-v34)
-18. [Appendix: API index](#18-appendix-api-index)
+18. [Per-oligomer records, root routes and root comparison (v3.9)](#18-per-oligomer-records-root-routes-and-root-comparison-v39)
+19. [Lifetimes, competing ends and time to target (v3.10)](#19-lifetimes-competing-ends-and-time-to-target-v310)
+20. [Appendix: API index](#20-appendix-api-index)
 
 ---
 
@@ -76,9 +90,15 @@ trajectory again.
 ```bash
 pip install coana        # from PyPI; installs the `coana` command
 pip install .            # or from the package directory
-coana version            # -> oligomer-analysis 3.5.1 (CoAnaPure engine 1.3)
-python -m pytest tests -q   # optional self-check: 62 passed
+coana version            # -> coana 3.10.0 (CoAnaPure engine 1.3)
+coana citations          # what to cite for the version you installed
+python -m pytest tests -q   # optional self-check from a checkout: 328 passed, 1 skipped
 ```
+
+The import name is `coana`; `oligomer_analysis`, used throughout this guide,
+is the same package under its older name, and both names refer to the same
+objects. Install one exact version for a paper (`pip install coana==3.10.0`)
+and quote it with the DOI that `coana citations` prints.
 
 Requirements: Python ≥ 3.10 with NumPy, SciPy, pandas, matplotlib (plus
 joblib, openpyxl, ipywidgets, plotly, networkx for specific features). No
@@ -201,14 +221,29 @@ report, §8): in a multi-model PDB, a single *leading* `CRYST1` line is
 **dropped from every frame** by MDAnalysis semantics, so such trajectories
 have always been analysed **without PBC**.
 
-- **Default (`broadcast_box=False`)** reproduces that behaviour bit-for-bit —
-  old results stay reproducible — and a `UserWarning` tells you when it
-  happens.
+- **Default (`broadcast_box=False`)** reproduces that behaviour bit-for-bit, so
+  old results stay reproducible. Such a trajectory then has no box, and since
+  3.6 that is no longer silent (see below).
 - **`broadcast_box=True`** (CLI: `--broadcast-box`) applies the box to every
   frame — physically correct for constant-volume runs and **recommended for
   new analyses**. State your choice in your methods section.
-- `fallback_box=(a, b, c, alpha, beta, gamma)` supplies a box when the file
-  has none at all.
+- `fallback_box=(a, b, c, alpha, beta, gamma)` (CLI: `--fallback-box a,b,c`)
+  supplies a box when the file has none at all.
+
+**A trajectory without a box is refused (3.6).** Without periodic boundaries,
+whole molecules lose every contact across a box face and wrapped coordinates
+gain false ones. `coana precompute` therefore stops with exit status 2 when
+the first requested frame has no box, and names the three ways out:
+a trajectory that carries the box (XTC, TRR, GRO, or `CRYST1` in every PDB
+model), `--broadcast-box`, or `--fallback-box`. Pass `--allow-no-box` only for
+a system that really has no periodic boundaries. The Python API warns with
+`NoBoxWarning` instead of refusing, and the cache records the outcome in
+`meta["has_box"]`.
+
+**Cutoff and box size (3.8).** The minimum-image contact search is exact for
+any cell shape, triclinic included, while the cutoff is below half the
+smallest box height. Stage A warns when it is not: a chain can then touch two
+images of another.
 
 ### 4.5 Performance: workers, threads, processes, the index
 
@@ -261,15 +296,37 @@ coana precompute   run Stage A            (--traj --topology --frames --cutoff
                                            --intra-exclude --segment-mode
                                            --atoms-per-monomer --n-monomers
                                            --monomer-atom-counts --selection
+                                           --species --contact-classes
+                                           --hotspot-blocks --contact-mode
                                            --broadcast-box --fallback-box
+                                           --allow-no-box
                                            --n-jobs --parallel --checkpoint-every
                                            --resume --index-file -o --quiet)
 coana index        build the byte-offset model index for a PDB
 coana info         summarize a cache      (--json for full metadata)
 coana report       build the HTML report  (see §13 for options)
+coana timeline     interactive lineage timeline page       (§13)
 coana benchmark    cross-validate CoAnaPure vs MDAnalysis
+coana validate     check a --monomer-atom-counts layout against a .gro file
+coana species      species-resolved contacts of an existing cache (§17.1)
+coana partition    enrichment of each species in the assembly    (§17.2)
+coana chemistry    contacts by interaction type                  (§17.3)
+coana hotspots     residue-resolved cross-species contacts       (§17.4)
+coana converged    steady-state test of an observable            (§17.5)
+coana lineage      lineage fate table                            (§8, §17.6)
+coana mechanism    what the guest species did                    (§17.7)
+coana compare      many caches, one table                        (§17.8)
+coana export       GEXF graphs and the transition matrix         (§17.9)
+coana features     per-oligomer record, root routes              (§18)
+coana compare-roots  same on-pathway roots in two analyses?      (§18.3)
+coana survival     lifetimes, ends, per-size rates, time to target (§19)
 coana version      print versions
+coana citations    what to cite (--bibtex)
 ```
+
+Every command prints its options with `--help`. `--contact-mode` chooses how
+a contact is decided: `residue_cog` (default, the distance between residue
+centres of geometry) or `min_atom` (the minimum distance over all atom pairs).
 
 Frame specifications use Python slice semantics: `0:1956` = frames 0..1955
 (stop exclusive), `0:1956:5` = every 5th, `0,10,20` = a list, `all` = the
@@ -500,6 +557,11 @@ frame at which that segment holds `min_size` chains. Directed fates depend on
 the cluster and inheritance settings and on `min_size` and `min_duration`;
 they do not use the contribution thresholds or the trap score.
 
+Three later additions start from this table: how each root reached the target
+(its own growth, or a merger with a large cluster it did not build; §18.2),
+whether two analyses find the same on-pathway roots (§18.3), and how long a
+root takes to reach the target when dissolution competes with it (§19.3).
+
 ### Lineage graph
 
 On a system this size the full-run graph (9,790 segments) is unreadable —
@@ -558,7 +620,10 @@ targets  = target_state_table(result)                          # the productive 
 `mean_weighted_contacts`, `contact_persistence`, `exchange_fraction`,
 `size_slope`, `mean_rg`, small-worldness, and (joined by default) the future
 **commitment score** — the fraction of the segment's monomers that end up in
-a target aggregate.
+a target aggregate. Since 3.9 the same table is one command
+(`coana features`), and it carries the contacts and radius of gyration at
+formation and at the end, the terms of the small-world index and the
+censoring flags; §18.1 describes it.
 
 ### Do structural descriptors predict commitment?
 
@@ -685,8 +750,8 @@ population statistics and tables, contact maps, the lineage/fate analysis,
 reproducibility metadata (including the exact regeneration command), and an
 engine-capabilities appendix. `--no-lineage` skips the slow lineage build for
 a quick population-only report. Figures render headless (Agg), so the report
-can be generated inside a batch job. See `CoAnaPure_Analysis_Report.html` in
-the project root for a real example (1956 frames, 1.7 MB, one file).
+can be generated inside a batch job. The report of the reference run
+(1956 frames) is one 1.7 MB file.
 
 ### The interactive lineage timeline
 
@@ -710,9 +775,9 @@ The lineage flags match `build_lineages_from_cache` and the `--min-*` flags
 define the target state that drives the on/off-pathway colouring, so a system
 unlike the 128-monomer reference run is a matter of flags, not code. Cost grows
 with the number of *segments*, not frames, so window a long trajectory to keep
-the page responsive. `LINEAGE_TIMELINE.html` in the project root is a real
-example (1956 frames, 9790 segments, 4.1 MB); `docs/lineage_timeline/README.md`
-documents the page's marks and controls.
+the page responsive. The page of the full reference run (1956 frames, 9790
+segments) is 4.1 MB; `docs/lineage_timeline/README.md` documents the page's
+marks and controls.
 
 ## 14. Running on an HPC cluster
 
@@ -728,8 +793,11 @@ coana precompute --traj traj.pdb --topology topo.pdb --frames all \
 coana report cache.npz -o report.html
 ```
 
-Why this works well on a cluster: constant-memory streaming (the 1.66 GB
-reference runs in <0.5 GB serial), process-parallel parsing that scales with
+Why this works well on a cluster: coordinates are streamed frame by frame and
+never loaded whole (the 1.66 GB reference runs in <0.5 GB serial; the chain
+contact maps are kept until the cache is written, so memory grows with the
+number of frames and the square of the number of chains),
+process-parallel parsing that scales with
 the node's cores, checkpoint/resume so walltime kills cost nothing (resubmit
 the same script), progress lines in the SLURM log, and a single-file report
 you `rsync` home.
@@ -746,9 +814,13 @@ you `rsync` home.
 - **Byte-identity across execution modes**: serial, threaded,
   process-parallel, indexed, checkpoint-resumed — all produce byte-identical
   caches, verified on the real production trajectory.
-- **62 automated tests** (`python -m pytest tests -q`), including brute-force
-  neighbour-search references, XTC decoding vs MDAnalysis-written files, and
-  a synthetic split/merge lineage scenario with known ground truth.
+- **329 automated tests** (`python -m pytest tests -q`; 328 pass and 1, which
+  needs a reference trajectory that is not shipped, is skipped), run by
+  continuous integration on
+  Linux and Windows with Python 3.10 and 3.13. They include brute-force
+  neighbour-search references (triclinic cells included), XTC decoding vs
+  MDAnalysis-written files, designed split/merge histories with known ground
+  truth, and survival estimators checked against values counted by hand.
 - Full measured performance history: engine report §6.
 
 ## 16. Troubleshooting and FAQ
@@ -756,9 +828,22 @@ you `rsync` home.
 **"My 128-monomer system shows only ~63 segments."**
 Chain-ID reuse — use `segment_mode="atom_blocks"` (§4.2).
 
-**"A warning says the analysis runs WITHOUT periodic boundaries."**
+**"`coana precompute` stops with 'No periodic box in this trajectory'."**
 Your multi-model PDB has one leading `CRYST1`, which the legacy-compatible
-default drops (§4.4). Pass `broadcast_box=True` for correct PBC on new work.
+default drops, or the file has no box at all (§4.4). Pass `--broadcast-box`
+(`broadcast_box=True`) or `--fallback-box a,b,c`. From Python the same case
+gives a `NoBoxWarning` and the run continues without periodic boundaries.
+
+**"The median lifetime has no upper confidence limit (`nan`)."**
+The upper confidence band of the survival curve never falls to 0.5, usually
+because few segments end late (§19.1). Report the median with its lower limit,
+or the restricted mean, which is always defined.
+
+**"`coana compare-roots` matches almost no roots."**
+The default matches roots with identical chain sets at birth. A different
+cutoff or stride often adds or drops one chain at that moment; allow
+overlapping sets with `--min-jaccard` and widen `--tol` to at least the stride
+(§18.3).
 
 **"`parallel='process'` crashes on my Windows machine."**
 Put the call under `if __name__ == "__main__":` — the error message says
@@ -1052,7 +1137,362 @@ sweep and campaign-wide comparison practical.
 
 ---
 
-## 18. Appendix: API index
+## 18. Per-oligomer records, root routes and root comparison (v3.9)
+
+Version 3.9 turns three analyses that used to need a script into functions and
+commands: the record of each oligomer, the way each root reaches the target,
+and a test of whether two analyses of one system find the same on-pathway
+roots. All three read the cache only, share the lineage options of
+`coana lineage` (`--min-size`, `--min-duration`, `--lineage-min-duration`, …),
+and are checked on designed graphs in `tests/test_v390_features.py`.
+
+The outputs below come from a designed 14-chain, 12-frame system
+(`tests/test_survival.py`): nothing is clustered in frame 0; two trimers and a
+dimer form in frame 1; the trimers merge into a hexamer in frame 3; the
+hexamer grows to 10 chains in frame 5, when the dimer dissolves; the 10-mer is
+still there in the last frame. The target is 10 chains for 5 frames.
+
+### 18.1 What is each oligomer like? `coana features`
+
+```bash
+coana features cache.npz -o seg.csv --per-lineage lin.csv \
+    --timeseries frames.csv --segments seg3
+```
+
+```
+built   : 2 lineages, 4 segments
+segments: 4; left-censored 0, right-censored 1
+small-world S (segments with >= 8 chains): 1 scored, median 1.00, range 1.00-1.00
+```
+
+`seg.csv` has one row per segment of the lineage graph (§8):
+
+| Columns | Meaning |
+|---|---|
+| `start_frame`, `end_frame`, `duration` | lifetime in analysed frames |
+| `left_censored`, `right_censored` | present in the first or the last analysed frame, so the lifetime is a lower bound |
+| `initial_size`, `final_size`, `max_size`, `mean_size`, `growth_rate`, `size_slope` | size history |
+| `mean_weighted_contacts`, `initial_…`, `final_…` | inter-chain residue contacts divided by the number of chain pairs of the oligomer: mean, at formation, at the end |
+| `mean_contact_density`, `mean_degree` | fraction of chain pairs in contact; mean degree of the chain contact graph |
+| `mean_rg`, `initial_rg`, `final_rg` | radius of gyration of the chain centres, gathered across the periodic boundary (length unit of the cache) |
+| `contact_persistence` | for each chain pair that is ever in contact, the fraction of the frames in which both chains belong to the segment and are in contact; mean over pairs |
+| `exchange_fraction` | 1 − Jaccard index of the first and the last chain set: 0 when the membership is unchanged |
+| `mean_smallworld_S`, `_C`, `_L`, `_Cr`, `_Lr`, `n_smallworld_snapshots` | small-world index S = (C/C_r)/(L/L_r) of the chain contact network and its four terms: clustering and path length of the network, and of random graphs with the same numbers of chains and edges (Humphries and Gurney 2008) |
+
+Small-worldness is scored in frames where the oligomer has at least
+`--smallworld-min-size` chains (default 8; 0 switches it off), against
+`--n-rand` random graphs (default 20) with a fixed `--seed`. In the designed
+system every chain touches every other, so S = 1: a complete graph is not a
+small world. Read S together with its terms; S alone cannot tell high
+clustering from short paths.
+
+`--per-lineage` pools the segments of each lineage. `--timeseries` writes the
+same quantities **frame by frame** (one row per segment and frame, plus the
+chain count of each species when the cache has a species map); `--segments`
+restricts it to the segments you name, which keeps the file small.
+`--min-seg-duration N` writes only segments lasting at least N frames.
+
+```python
+from oligomer_analysis import (
+    compute_segment_features, compute_lineage_features, segment_timeseries,
+)
+seg    = compute_segment_features(cache, result, inter_thresh=1)
+lin    = compute_lineage_features(seg)
+frames = segment_timeseries(cache, result, inter_thresh=1, segment_ids=["seg3"])
+```
+
+### 18.2 How did each root reach the target? `--routes`
+
+A root is on-pathway when a target segment is reachable forward through its
+descendants (§8). That includes a small cluster that merged into an aggregate
+which already had the target size. The route table reports the graph facts
+behind the label:
+
+```bash
+coana features cache.npz --routes routes.csv        # or: coana lineage --routes-out
+```
+
+```
+targets : 1 target segments; first seg3 at frame index 3
+roots   : 3; 2 reach a target, 2 the first one, 0 by joining a large cluster they did not build
+```
+
+| Column | Meaning |
+|---|---|
+| `reaches_target`, `reaches_first_target` | a target segment is among the root's descendants; the earliest target segment of the trajectory is |
+| `target_segment`, `target_start_idx`, `target_start_size` | the earliest target segment the root reaches, its first frame and its size there |
+| `target_threshold_idx` | the first frame in which that segment holds the target size |
+| `frames_to_target_start`, `frames_to_threshold` | frames from the root's birth to those two moments (the first equals `frames_to_target` of the directed-fate table) |
+| `merged_with_outside_large`, `largest_outside_merged`, `first_large_merge_idx` | the root's line merged with a cluster of at least `--large-size` chains (default: the target size) that does not descend from the root; its size and the frame of the merger |
+
+In the designed system both trimers reach the target segment two frames after
+their birth and the target size four frames after it, and neither joined a
+large outside cluster (the largest outside partner had 3 chains). The table
+describes merger events in the graph; it is not a causal label, and a
+many-to-many event has no unique founder.
+
+Python: `root_target_routes(result, large_size=None)`.
+
+### 18.3 Are these the same roots? `coana compare-roots`
+
+A fate is convincing when it survives a change of analysis settings. This
+command matches the roots of two analyses of **one system** (another cutoff
+cache, a stride, another target rule) and counts the on-pathway roots that are
+the same, new, lost or reclassified:
+
+```bash
+coana compare-roots cache.npz --other cache_cut7.5.npz          # another cutoff
+coana compare-roots cache.npz --stride 5                         # every 5th frame
+coana compare-roots cache.npz --other-min-size 12                # another target
+```
+
+Two roots match when they have the same chains at birth and their birth
+frames (original frame numbers) differ by at most `--tol` (default
+max(stride, 5)). Use a tolerance of at least the stride: a birth is seen only
+at the next sampled frame. `-o` writes the roots of the second analysis with
+`ref_root_id` and `ref_fate`.
+
+Printed counts: `roots` and `on` of the second analysis;
+`on_same_as_reference`; `on_new` (on-pathway with no match);
+`on_matched_but_not_on_in_reference`; `reference_on` and how many of them are
+absent, now off-pathway or now uncertain; `jaccard_on_roots`, the overlap of
+the two sets of on-pathway roots (1 = identical sets); the chains in the
+on-pathway roots and how many the reference's on-pathway roots also hold.
+
+**Overlapping chain sets (3.10).** A different cutoff often adds or drops one
+chain at the moment of birth, and identical matching then reports a lost root
+and a new one for what is the same cluster. `--min-jaccard J` matches roots
+whose chain sets at birth have a Jaccard index |A∩B| / |A∪B| of at least J.
+Pairs are assigned one to one, the largest overlap first and, among equal
+overlaps, the nearest birth, and the output gains `chain_jaccard`. Compare the
+designed system with a variant in which one trimer is born with a fourth chain:
+
+```
+$ coana compare-roots designed.npz --other designed_extra.npz
+matching: identical chain set at birth, birth frames within 5
+  roots                  3
+  on                     2
+  on_same_as_reference   1
+  on_new                 1
+  ...
+  reference_on_absent    1
+  ...
+  jaccard_on_roots       0.3333333333333333
+
+$ coana compare-roots designed.npz --other designed_extra.npz --min-jaccard 0.7
+matching: chain sets at birth with Jaccard index >= 0.7, one to one, birth frames within 5
+  roots                  3
+  on                     2
+  on_same_as_reference   2
+  on_new                 0
+  ...
+  reference_on_absent    0
+  ...
+  jaccard_on_roots       1.0
+```
+
+The trimer {0,1,2} and the tetramer {0,1,2,6} share 3 of 4 chains (0.75), so a
+threshold of 0.7 pairs them and 0.8 does not. State the threshold you used;
+the default, 1, is the identical matching of 3.9 and gives the same output.
+
+Python: `match_roots(reference, other, tol=5, min_jaccard=1.0)`,
+`compare_root_fates(reference, other, tol=5, min_jaccard=1.0)`.
+
+This compares two analyses of one trajectory. It is not a comparison between
+runs: chain indices mean nothing across different simulations.
+
+## 19. Lifetimes, competing ends and time to target (v3.10)
+
+How long does an oligomer live, and how does it end? A mean over the observed
+lifetimes answers neither question correctly, for two reasons this section
+handles explicitly:
+
+- **Censoring.** An oligomer still present in the last frame has a lifetime
+  of *at least* what was seen. Dropping it, or counting it as ended, biases
+  every lifetime downward. An oligomer present in the first frame has an
+  unknown start.
+- **Competing ends.** A segment ends by merging, splitting, dissolving or
+  rearranging. The chance of ending by one route depends on the others: an
+  oligomer that merged can no longer dissolve.
+
+`coana survival` uses the standard estimators for this (Kaplan–Meier,
+Nelson–Aalen, Aalen–Johansen, log-rank), works on any cache, and takes the
+lineage options of `coana lineage`. `--dt` is the time per analysed frame and
+`--time-unit` its label; without them, times are in frames. The outputs below
+are from the designed system of §18 with `--dt 0.5 --time-unit ns`; every
+expected value is counted by hand in `tests/test_survival.py`, and
+`examples/run_survival_analysis.py` runs the whole section from Python.
+
+```bash
+coana survival cache.npz --dt 0.5 --time-unit ns \
+    -o km.csv --lifetimes life.csv --rates rates.csv \
+    --target tt.csv --target-roots tt_roots.csv
+```
+
+```
+built   : 2 lineages, 4 segments; 0 present in the first frame (left out of lifetimes), 1 still present at the end (censored)
+lifetime [all]: n 4 (merge 2, split 0, death 1, rearrangement 0, censored 1); median 1 ns [1, nan], restricted mean 2 ns up to 4
+target  : 3 roots; 2 reach it, 1 dissolve, 0 censored; by 2 ns: P(target) 0.667, P(dissolved) 0.333
+```
+
+### 19.1 Lifetimes and how they end
+
+The unit is the **segment** (§8): one continuous episode of an oligomer, which
+ends at every split or merge. `--lifetimes` writes one row per segment:
+
+| Column | Meaning |
+|---|---|
+| `start_event`, `end_event` | how it began (`birth`, `merge`, `split`, …) and ended: `merge`, `split`, `death` (dissolved below the cluster size), `rearrangement`, or `terminal` (still present in the last frame) |
+| `duration`, `time` | frames in which it exists; its lifetime in time units |
+| `observed`, `right_censored` | the end was seen; or the segment was still present at the end |
+| `left_censored` | present in the first frame: the start is unknown |
+| `initial_size`, `max_size`, `final_size`, `lineage_label` | for stratifying |
+
+A segment seen in k frames that then ends has lifetime k·dt, because its end
+falls in the interval after its last frame. One still present in the last
+frame is censored at (k − 1)·dt: it is known to have lasted that long and
+nothing more. Segments present in the first frame are left out of the
+lifetime estimates unless you pass `--include-left-censored`, which treats the
+first frame as their start and so underestimates their lifetimes.
+
+`-o` writes the survival table, one row per event time:
+
+| Columns | Meaning |
+|---|---|
+| `at_risk`, `events`, `censored` | segments still present just before that time, ends at it, censorings at it |
+| `survival`, `se`, `ci_lower`, `ci_upper` | Kaplan–Meier probability of lasting beyond that time, Greenwood standard error, log-log confidence band (level 1 − `--alpha`, default 95 %) |
+| `cumulative_hazard`, `cumulative_hazard_se` | Nelson–Aalen estimate |
+| `cif_merge`, `cif_split`, `cif_death`, `cif_rearrangement` | Aalen–Johansen cumulative incidence: the probability of having ended *by that route* by that time |
+| `events_<end>`, `cumhaz_<end>` | ends by that route and its cause-specific cumulative hazard |
+
+At every time `survival` plus the four incidences equals 1. In the designed
+system the two trimers merge after 1 ns (survival 0.5), the dimer dissolves
+after 2 ns (0.25) and the hexamer is censored at 4 ns, so the incidence of
+merging ends at 0.5 and that of dissolution at 0.25.
+
+The printed summary gives the **median lifetime** with its confidence limits
+(the first times the survival curve and its two bands reach 0.5; `nan` when a
+band never does) and the **restricted mean**, the area under the survival
+curve up to the last time, which is defined even when the median is not.
+
+**Strata.** `--size-bins 2,5,10` splits segments by their size at formation
+into 2–4, 5–9 and 10+ chains; `--by lineage_label` (or any column of the
+lifetime table) splits by that column. Each group gets its own block and
+summary, and a **log-rank test** compares the survival curves of the groups.
+The test assumes independent subjects. Segments of one lineage graph are not
+strictly independent, so read its p-value as a guide, not as a proof.
+
+```python
+from oligomer_analysis import segment_lifetimes, lifetime_survival
+
+life = segment_lifetimes(result, dt=0.5)              # one row per segment
+km   = lifetime_survival(result, dt=0.5)              # or size_bins=[2, 5, 10], by="lineage_label"
+km.attrs["groups"]["all"]     # n, ends by route, censored, median with limits, restricted mean
+km.attrs.get("logrank")       # chi2, df, p_value, observed/expected per group (two or more groups)
+```
+
+### 19.2 How fast does an n-mer change? `--rates`
+
+```bash
+coana survival cache.npz --dt 0.5 --rates rates.csv
+```
+
+For each size n, every pair of consecutive frames in which a segment has n
+chains in the first frame is one interval at risk. In that interval the
+segment stays, grows or shrinks (chains gained or lost inside the segment), or
+ends by merge, split, dissolution or rearrangement. The table gives, per size:
+
+| Columns | Meaning |
+|---|---|
+| `intervals`, `exposure` | intervals at risk at that size; the same in time units |
+| `n_grow`, `n_shrink`, `n_merge`, `n_split`, `n_death`, `n_rearrangement` | events counted |
+| `rate_<kind>`, `rate_<kind>_lo`, `rate_<kind>_hi` | events per unit time spent at that size, with exact Poisson limits |
+| `rate_any` | any change |
+| `mean_chains_gained`, `mean_chains_lost` | step size of growth and shrinkage |
+
+In the designed system a dimer spends 4 intervals (2 ns) at size 2 and
+dissolves once: 0.5 per ns, with 95 % limits 0.013–2.79. The width of that
+interval is the point: a rate from one event is barely a measurement. Sizes
+with no event still get an upper limit (3 chains: no growth in 4 intervals,
+upper limit 1.84 per ns), which is the honest way to report "not observed".
+Segments present in the first frame are included here, because a rate per unit
+time needs no start time. The last frame of a segment still present at the end
+has no following frame and is not at risk.
+
+Python: `size_event_rates(result, dt=0.5, alpha=0.05)`.
+
+### 19.3 How long until a root reaches the target? `--target`
+
+The fraction of roots that are on-pathway (§8) says nothing about *when*, and
+a root can only reach the target if it has not dissolved first.
+`--target` treats the two as competing outcomes:
+
+| Outcome | Root | Time |
+|---|---|---|
+| `target` | on-pathway | birth to the first frame with the target size in the earliest target segment it reaches (`--target-event threshold`, default), or to the start of that segment (`--target-event start`, the `frames_to_target` of §8) |
+| `dissolved` | off-pathway | birth to the first frame after its last descendant |
+| censored | uncertain: a descendant is alive at the end without a target | birth to its last observed frame |
+
+`--target` writes the cumulative incidence of both outcomes over time
+(`cif_target`, `cif_dissolved`, and `survival`, the probability of neither);
+`--target-roots` writes one row per root with its outcome and time. In the
+designed system the two trimers reach 10 chains 2 ns after their birth and the
+dimer dissolves after 2 ns, so P(target by 2 ns) = 2/3.
+
+Roots present in the first frame are left out by default, since their birth
+was not observed; `--include-left-censored` keeps them and starts their clock
+at the first frame. The two choices can differ noticeably when the aggregate
+grows from clusters that already exist at the start, so say which one you
+used.
+
+Treating dissolution as censoring, that is, quoting 1 − Kaplan–Meier of the
+target alone, would overstate the chance of reaching the target. CoAna does
+not offer it.
+
+```python
+from oligomer_analysis import time_to_target, target_incidence
+
+roots = time_to_target(result, dt=0.5)       # options: event="start", include_first_frame=True
+inc   = target_incidence(result, dt=0.5)     # same options
+inc.attrs                                    # roots, target, dissolved, censored
+```
+
+### 19.4 The estimators on their own
+
+The four estimators take plain arrays, for durations that do not come from a
+lineage graph (residence times of a guest, for example):
+
+```python
+from oligomer_analysis import kaplan_meier, aalen_johansen, logrank_test, survival_summary
+
+km = kaplan_meier([1, 2, 2, 3, 4], observed=[1, 1, 0, 1, 0])
+list(km["survival"])           # [1.0, 0.8, 0.6, 0.3, 0.3]
+survival_summary(km)           # median 3, restricted mean 2.7 up to 4
+
+aj = aalen_johansen([1, 2, 3, 4], ["merge", "split", "merge", None])   # None = censored
+lr = logrank_test(time, observed, group)                                # chi2, df, p_value
+```
+
+`entry=` gives delayed-entry times (a subject is at risk only after it enters
+observation). `survival_summary(km, tau=…)` sets the horizon of the restricted
+mean.
+
+### 19.5 Reading the results
+
+- Lifetimes are in **analysed frames × `--dt`**. Pass the time between the
+  frames in the cache, which is the saving interval times any stride used at
+  Stage A. Nothing shorter than one frame interval can be resolved: an
+  oligomer that forms and dissolves between two frames is never seen.
+- The numbers depend on the cluster rule (`--inter-thresh`,
+  `--cluster-min-size`) and on the cutoff of the cache. With the default
+  cluster size of 2, most segments are short-lived dimers; stratify by size or
+  set `--lineage-min-duration` before quoting one median for "the oligomers".
+- One trajectory is one realisation. The confidence bands describe the
+  segments of that run; they do not replace replicate simulations.
+
+---
+
+## 20. Appendix: API index
 
 Everything importable from `oligomer_analysis` (`from oligomer_analysis import *`):
 
@@ -1077,12 +1517,19 @@ Everything importable from `oligomer_analysis` (`from oligomer_analysis import *
 | Mechanism (v3.4) | `residence_events`, `residence_dataframe`, `mechanism_summary`, `exchange_statistics` |
 | Comparison (v3.4) | `summarize_cache`, `compare_caches`, `group_summary` |
 | Networks (v3.4) | `state_labels_by_frame`, `transition_counts`, `transition_matrix`, `transition_dataframe`, `write_lineage_gexf`, `write_transition_gexf` |
+| Directed fates (v3.5) | `directed_fates`, `directed_fate_summary` |
+| Dense phase (v3.6) | `calibrate_dense_phase`, `DensePhaseCalibration`; `gather_cluster_images` (from `oligomer_analysis.metrics`) |
+| Citations (v3.7) | `citation_text`, `citation_bibtex`, `software_reference` (from `coana.citations`) |
+| Oligomer chemistry (v3.8) | `oligomer_class_matrix`, `segment_chemistry_timeseries`, `oligomer_chemistry_tables` |
+| Oligomer record and roots (v3.9) | `segment_timeseries`, `segment_as_pathway`, `root_target_routes`, `match_roots`, `compare_root_fates` |
+| Survival (v3.10) | `segment_lifetimes`, `lifetime_survival`, `size_event_rates`, `time_to_target`, `target_incidence`, `kaplan_meier`, `aalen_johansen`, `logrank_test`, `survival_summary`, `END_CAUSES` |
 | Models | `ContactCache`, `FrameContacts`, `Pathway`, `OligomerSegment`, `LineageEvent`, `Lineage`, `LineageTrackingResult` |
 
-CLI: `coana precompute | index | info | report | timeline | benchmark | species | validate | partition | chemistry | hotspots | converged | lineage | mechanism | compare | export | version`
+CLI: `coana precompute | index | info | report | timeline | benchmark | species | validate | partition | chemistry | hotspots | converged | lineage | features | compare-roots | survival | mechanism | compare | export | version | citations`
 (also `python -m oligomer_analysis`).
 
 ---
 
-*Written for oligomer-analysis 3.5.1 / CoAnaPure 1.3; the command line and API
-are unchanged in coana 3.6.0.*
+*Guide for coana 3.10.0 / CoAnaPure 1.3. Sections 1–17 were written for 3.5.1
+and are kept current where behaviour changed; sections 18 and 19 were added
+for 3.9 and 3.10.*

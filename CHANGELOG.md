@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- GUIDE.md brought up to 3.10.0: new sections 18 (`coana features`, root
+  routes, `coana compare-roots`) and 19 (`coana survival`), each with output
+  from a designed system; the periodic-box rules of 3.6 and 3.8, the full
+  command list, the test count and the API index corrected; two references to
+  example pages that are not in the repository removed.
+- README: a "New in 3.9 and 3.10" section; `examples/run_survival_analysis.py`.
+
 ## 3.10.0 — 2026-12-04
 
 How long oligomers live, how they end, and how long a root takes to reach the
