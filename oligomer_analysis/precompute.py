@@ -117,9 +117,9 @@ def build_topology_cache(u: mda.Universe, cfg: Optional[PrecomputeConfig] = None
 
     2. ``segment_mode='atom_blocks'``
        One monomer is one consecutive block of atoms. This fixes the common PDB
-       chain-ID limitation for large Martini systems. For example, 128 monomers
-       with 83 beads/atoms each should use ``atoms_per_monomer=83``. The code
-       then assigns ``seg_of_res = first_atom_index // 83`` instead of using the
+       chain-ID limitation for large Martini systems. For example, 50 monomers
+       with 295 beads each should use ``atoms_per_monomer=295``. The code
+       then assigns ``seg_of_res = first_atom_index // 295`` instead of using the
        one-character PDB chain ID.
 
     3. ``segment_mode='residue_blocks'``

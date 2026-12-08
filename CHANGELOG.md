@@ -1,8 +1,94 @@
 # Changelog
 
-## Unreleased
+## 3.10.1 — 2026-12-08
+
+Corrections to the 3.9 and 3.10 analyses, found by an independent code review
+and each covered by a regression test (`tests/test_v3101_regressions.py`). On
+the 50-chain Martini reference run every published number of `coana survival`
+and of the root routes is unchanged.
+
+### Fixed
+
+- **Many-to-many exchanges ended the survival analysis.** A segment that ends
+  in a `split_merge` event made `lifetime_survival` and `coana survival` fail;
+  `split_merge` is now a competing end of its own (`ends_split_merge`,
+  `cif_split_merge`, `rate_split_merge`), and an unknown end raises an error
+  instead of being dropped from the rates.
+- **Directed fates when the last frame holds no cluster.** Roots whose line had
+  dissolved before the end were labelled `uncertain` when every chain was free
+  in the last analysed frame; the end of the run is now the last analysed
+  frame, as in the lineage table.
+- **A run without oligomers** made `segment_lifetimes` return a table without
+  columns, and `lifetime_survival` / `coana survival` failed; they now return
+  empty tables.
+- **`--lineage-min-duration` was ignored** by `coana features`,
+  `coana compare-roots` and `coana survival`; it now filters the lineages as in
+  `coana lineage`.
+- **Log-rank degrees of freedom.** A group never at risk together with another
+  group at an event time still added a degree of freedom, which inflated the
+  p-value; such groups are now left out of the statistic and of the degrees of
+  freedom, and the rank of the rest is decided at machine precision. Checked
+  against `scipy.stats.logrank` for two groups.
+- **Delayed entry.** An event at or before its own entry time (impossible under
+  the at-risk rule entry < t) gave negative survival; it now raises an error.
+  The time-0 row of `kaplan_meier` counts the subjects under observation at 0.
+- **Median on an exact half.** A survival product equal to 1/2 but rounded just
+  above it skipped the median to the next event time; values within 1e-9 of
+  1/2 are now decided on the exact product of (n - d)/n. Where the survival
+  reaches 0 the upper confidence band is undefined; it no longer counts as
+  crossing 0.5, so the upper limit of the median is NaN instead of that time.
+- **Input checks.** Non-finite entry or exit times and an exit before entry in
+  `logrank_test`, a missing group label (whose events were dropped), NaN of any
+  float type as a cause, `alpha` outside (0, 1) and a non-positive or infinite
+  `dt` now raise an error on every path, empty results included; a NumPy NaN
+  cause is censoring, as documented. Confidence limits use upper-tail
+  quantiles, so a very small `alpha` no longer gives infinite or unit limits.
+- **Empty results keep their columns** (`lifetime_survival`, `size_event_rates`,
+  `time_to_target`, `compute_segment_features`, `segment_timeseries`,
+  `compute_lineage_features`, `directed_fates` and `match_roots` with their
+  species columns, `root_target_routes`), so the
+  CSV files of a run without oligomers can be read back.
+- **`aalen_johansen` with a blank cause** listed in `causes` counted censored
+  subjects as events; the censoring markers can no longer be causes.
+- **Time to the target size.** `frames_to_threshold` (and `time_to_target`,
+  `target_incidence` with `event="threshold"`) used the earliest-starting target
+  segment; a target segment that starts later can reach the size first. It is
+  now the first frame in which any reachable target segment holds the target
+  size (`threshold_segment` names it).
+- **Root routes.** `coana features --routes` printed the number of roots
+  "reaching the target by joining a large cluster" from a flag that also
+  counts mergers on side branches. The new column `merged_on_route_to_target`
+  counts only merge (or split_merge) events on the route to the target
+  segment, not rearrangements or segments without an event label, and the
+  command prints it;
+  `merged_with_outside_large` is unchanged.
+- **Root comparison.** A reference root matched by two roots of the other
+  analysis could be counted both as kept and as lost; it now keeps its best
+  fate (on-pathway > uncertain > off-pathway). The default `--tol` of
+  `coana compare-roots` is in frame numbers, as documented, not in cache
+  positions: the larger of 5 and the largest gap between analysed frames of
+  either analysis, so uneven or sparse sampling is covered too.
+- **`coana features`.** `--min-seg-duration` now filters the `--timeseries`
+  file too; small-world counts include only snapshots with a finite S;
+  per-lineage means of per-frame quantities pool segment-frames (each segment
+  weighted by its duration; Rg by its frames with a finite Rg, new column
+  `n_rg_frames`, which is also the sample of the segment's `mean_rg`) instead
+  of averaging segment means. With
+  `--lineage-min-duration`, features are computed before the filter, so a kept
+  segment's small-world null graphs use the same random seeds as without it.
+
+### Added
+
+- `coana citations` lists Kaplan & Meier (1958) and Putter, Fiocco & Geskus
+  (2007) for the survival analysis.
 
 ### Documentation
+
+- GUIDE.md, README.md, the engine README, the examples and the CLI help no
+  longer use a third-party trajectory: the guide's example numbers now come
+  from a 50-chain α-synuclein Martini run, and file names are generic.
+- `tests/test_coanapure.py` reads its optional reference PDB from
+  `COANA_REFERENCE_PDB` and `COANA_REFERENCE_LAYOUT`.
 
 - GUIDE.md brought up to 3.10.0: new sections 18 (`coana features`, root
   routes, `coana compare-roots`) and 19 (`coana survival`), each with output
@@ -237,10 +323,9 @@ unchanged.
 ### Recompute these
 - **Any cache built from a trajectory without a periodic box.** Stage A ran
   without periodic boundaries and said nothing. With whole molecules this
-  misses every contact across a box face: 10.3 % of chain-chain contacts and a
-  largest cluster of 54.7 instead of 66.4 chains on average, on a 128-chain
-  Martini run. With wrapped coordinates it also creates fake
-  contacts (largest cluster 26 instead of 13). `meta["has_box"]` now records it.
+  misses every contact across a box face, so clusters that span a face are
+  split. With wrapped coordinates it also creates fake contacts between
+  fragments of chains cut by the box. `meta["has_box"]` now records it.
 - **Frame 0 of a GROMACS-written PDB** (CRYST1 before every MODEL): its box was
   dropped, so frame 0 alone ran without periodic boundaries.
 - **Dense-phase / LLPS numbers.** `dense_phase_fraction_timeseries`,

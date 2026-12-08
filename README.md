@@ -65,16 +65,16 @@ not a comparison between conditions.*
 pip install coana                  # or, from a checkout: pip install .
 
 # Stage A on all CPU cores, crash-safe for batch/walltime limits
-coana precompute --traj md1.pdb --topology initial1.pdb --frames all \
+coana precompute --traj traj.pdb --topology topology.pdb --frames all \
     --cutoff 6.5 --intra-exclude 2 \
-    --segment-mode atom_blocks --atoms-per-monomer 83 --n-monomers 128 \
+    --segment-mode atom_blocks --atoms-per-monomer 295 --n-monomers 50 \
     --n-jobs -1 --parallel process --checkpoint-every 200 --resume \
     -o cache_cut6.5.npz
 
 coana info cache_cut6.5.npz        # inspect the cache
 
 # one self-contained HTML report: figures embedded, prints to PDF
-coana report cache_cut6.5.npz -o report.html --title "128-mer aggregation"
+coana report cache_cut6.5.npz -o report.html --title "Oligomer aggregation"
 
 # the interactive split/merge timeline, laid out on a real frame axis
 coana timeline cache_cut6.5.npz -o TIMELINE.html --frame-lo 640 --frame-hi 820
@@ -445,25 +445,25 @@ Interpretation caution:
 
 ### Fix for large PDB systems with reused chain IDs
 
-Standard PDB chain IDs are only one character, so large Martini systems can reuse chain IDs. If your physical system has 128 monomers but Stage A reports about 63 segments, define monomers by atom blocks:
+Standard PDB chain IDs are only one character, so large Martini systems can reuse chain IDs. If Stage A reports fewer segments than your system has monomers, define monomers by atom blocks:
 
 ```python
 cfg = PrecomputeConfig(
-    topology_file="initial1.pdb",
-    traj_file="md1_centered_filtered_1956frames.pdb",
-    frames=list(range(1956)),
+    topology_file="topology.pdb",
+    traj_file="traj.pdb",
+    frames=list(range(5001)),
     cutoff_contact=6.5,
     intra_exclude=2,
     n_jobs=-1,
     chunk_size=50,
     segment_mode="atom_blocks",
-    atoms_per_monomer=83,
-    n_monomers=128,
+    atoms_per_monomer=295,
+    n_monomers=50,
 )
 precompute_cache(cfg, out_npz="cache_atomblocks.npz")
 ```
 
-Use `pdb_chain_id_summary("initial1.pdb", atoms_per_monomer=83)` to diagnose chain-ID reuse.
+Use `pdb_chain_id_summary("topology.pdb", atoms_per_monomer=295)` to diagnose chain-ID reuse.
 
 ## V3.1 combined utilities
 

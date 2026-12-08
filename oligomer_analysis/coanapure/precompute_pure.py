@@ -672,7 +672,7 @@ def _compute_frame(
 NO_BOX_MSG = (
     "No periodic box in this trajectory, so contacts were computed WITHOUT "
     "periodic boundaries. With whole molecules this misses every contact across "
-    "a box face (10% of chain-chain contacts on a 128-chain Martini run); with "
+    "a box face; with "
     "wrapped coordinates it also creates fake contacts. Use a trajectory that "
     "carries the box (XTC/TRR/GRO, or CRYST1 in every PDB model), use "
     "--broadcast-box (broadcast_box=True) for a PDB whose box is only on the "

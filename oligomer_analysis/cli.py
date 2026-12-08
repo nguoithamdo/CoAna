@@ -6,26 +6,26 @@ Runs the full CoAnaPure Stage A workflow (and the HTML report) without writing
 Python, which is what batch schedulers want::
 
     # one-time random-access index for a huge PDB trajectory
-    coana index md1_centered_filtered_1956frames.pdb
+    coana index traj.pdb
 
     # Stage A on all CPU cores of the node, crash-safe for walltime limits
-    coana precompute --traj md1.pdb --frames all --cutoff 6.5 --intra-exclude 2 \\
-        --segment-mode atom_blocks --atoms-per-monomer 83 --n-monomers 128 \\
+    coana precompute --traj traj.pdb --frames all --cutoff 6.5 --intra-exclude 2 \\
+        --segment-mode atom_blocks --atoms-per-monomer 295 --n-monomers 50 \\
         --n-jobs -1 --parallel process --checkpoint-every 200 --resume \\
         -o cache_cut6.5.npz
 
     # inspect a cache, then build the self-contained HTML report
     coana info cache_cut6.5.npz
-    coana report cache_cut6.5.npz -o report.html --title "128-mer aggregation"
+    coana report cache_cut6.5.npz -o report.html --title "Oligomer aggregation"
 
     # the interactive split/merge timeline, laid out on a real frame axis
     coana timeline cache_cut6.5.npz -o TIMELINE.html --frame-lo 640 --frame-hi 820
 
     # cross-validate CoAnaPure against MDAnalysis (needs the mdanalysis extra)
-    coana benchmark --traj md1.pdb --frames 0:250
+    coana benchmark --traj traj.pdb --frames 0:250
 
 Frame specifications use Python slice semantics: ``start:stop[:step]`` with an
-*exclusive* stop (``0:1956`` = frames 0..1955), a comma list (``0,10,20``), a
+*exclusive* stop (``0:5001`` = frames 0..5000), a comma list (``0,10,20``), a
 single frame number, or ``all``.
 """
 
@@ -700,8 +700,21 @@ def _cmd_lineage(args) -> int:
     return 0
 
 
+def _apply_lineage_floor(result, args):
+    """Keep only lineages lasting --lineage-min-duration frames (no-op at 1)."""
+    n = getattr(args, "lineage_min_duration", 1) or 1
+    if n <= 1:
+        return result
+    from .lineage import filter_lineages
+    out = filter_lineages(result, min_duration=n)
+    print(f"filter  : {len(out.lineages)} of {len(result.lineages)} lineages last >= {n} frame(s)")
+    return out
+
+
 def _cmd_features(args) -> int:
     """Per-oligomer record: features, contact network, frame-by-frame series."""
+    import numpy as np
+
     from .cache_io import load_cache
     from .lineage import build_lineages_from_cache, root_target_routes
     from .predictors import compute_lineage_features, compute_segment_features, segment_timeseries
@@ -710,20 +723,25 @@ def _cmd_features(args) -> int:
     smap = None
     if args.species or cache.meta.get("species"):
         smap = _species_map(cache, args.species)
-    result = build_lineages_from_cache(
+    full = build_lineages_from_cache(
         cache, inter_thresh=args.inter_thresh, cluster_min_size=args.cluster_min_size,
         target_config=_target_config(args), species_map=smap,
     )
+    result = _apply_lineage_floor(full, args)
     print(f"built   : {len(result.lineages)} lineages, {len(result.segments)} segments")
     sw_min = args.smallworld_min_size if args.smallworld_min_size > 0 else 10 ** 9
+    # features are computed on the unfiltered result, so each segment keeps the random
+    # seeds of its null graphs whatever the lineage floor removes, then filtered
+    kept_ids = {s.segment_id for s in result.segments}
     seg = compute_segment_features(
-        cache, result, inter_thresh=args.inter_thresh,
+        cache, full, inter_thresh=args.inter_thresh,
         n_rand_smallworld=args.n_rand, smallworld_min_size=sw_min, seed=args.seed,
     )
+    seg = seg[seg["segment_id"].isin(kept_ids)].reset_index(drop=True)
     if args.min_seg_duration > 1 and not seg.empty:
         seg = seg[seg["duration"] >= args.min_seg_duration].reset_index(drop=True)
     if not seg.empty:
-        scored = seg["n_smallworld_snapshots"] > 0
+        scored = (seg["n_smallworld_snapshots"] > 0) & np.isfinite(seg["mean_smallworld_S"].astype(float))
         print(f"segments: {len(seg)}; left-censored {int(seg['left_censored'].sum())}, "
               f"right-censored {int(seg['right_censored'].sum())}")
         if args.smallworld_min_size > 0:
@@ -732,7 +750,8 @@ def _cmd_features(args) -> int:
                 print(f"small-world S (segments with >= {args.smallworld_min_size} chains): "
                       f"{len(s)} scored, median {s.median():.2f}, range {s.min():.2f}-{s.max():.2f}")
             else:
-                print(f"small-world S: no segment reached {args.smallworld_min_size} chains")
+                print(f"small-world S: no finite score among segments with >= "
+                      f"{args.smallworld_min_size} chains")
     _write_csv(seg, args.out, "segment features")
     if args.per_lineage:
         _write_csv(compute_lineage_features(seg), args.per_lineage, "lineage features")
@@ -740,8 +759,10 @@ def _cmd_features(args) -> int:
         ids = None
         if args.segments:
             ids = [x for x in args.segments.replace(",", " ").split() if x]
+        kept = set(seg["segment_id"])
+        ids = sorted(kept) if ids is None else [x for x in ids if x in kept]
         ts = segment_timeseries(
-            cache, result, inter_thresh=args.inter_thresh, segment_ids=ids,
+            cache, full, inter_thresh=args.inter_thresh, segment_ids=ids,
             smallworld_min_size=(args.smallworld_min_size if args.smallworld_min_size > 0 else None),
             n_rand_smallworld=args.n_rand, seed=args.seed,
         )
@@ -754,14 +775,17 @@ def _cmd_features(args) -> int:
             on = routes[routes["reaches_target"]]
             print(f"roots   : {len(routes)}; {len(on)} reach a target, "
                   f"{int(on['reaches_first_target'].sum())} the first one, "
-                  f"{int(on['merged_with_outside_large'].fillna(False).astype(bool).sum())} "
-                  "by joining a large cluster they did not build")
+                  f"{int(on['merged_on_route_to_target'].fillna(False).astype(bool).sum())} "
+                  "through a merger with a large cluster they did not build on the route "
+                  "to the target (merge events only)")
         _write_csv(routes, args.routes, "root routes")
     return 0
 
 
 def _cmd_compare_roots(args) -> int:
     """Same roots, same fates? Two analyses of one system compared root by root."""
+    import numpy as np
+
     from .cache_io import load_cache
     from .lineage import build_lineages_from_cache, compare_root_fates, match_roots
     from .models import TargetStateConfig
@@ -772,23 +796,31 @@ def _cmd_compare_roots(args) -> int:
             from .cache_io import subset_cache_by_indices
             cache = subset_cache_by_indices(cache, list(range(0, len(cache.frames), args.stride)))
         frac = args.other_frac if args.other_frac is not None else 0.30
-        return build_lineages_from_cache(
+        return _apply_lineage_floor(build_lineages_from_cache(
             cache, inter_thresh=args.other_inter_thresh or args.inter_thresh,
             cluster_min_size=args.cluster_min_size,
             overlap_min=args.other_overlap_min, parent_frac_min=frac, child_frac_min=frac,
             target_config=TargetStateConfig(min_size=n_t, min_duration=tau,
                                             min_contribution=args.min_contribution),
-        )
+        ), args)
 
     ref = load_cache(args.reference)
-    ref_result = build_lineages_from_cache(
+    ref_result = _apply_lineage_floor(build_lineages_from_cache(
         ref, inter_thresh=args.inter_thresh, cluster_min_size=args.cluster_min_size,
         target_config=_target_config(args),
-    )
+    ), args)
     other_tau = args.other_min_duration if args.other_min_duration else args.min_duration
     other_nt = args.other_min_size if args.other_min_size else args.min_size
     oth_result = build(args.other or args.reference, other_nt, other_tau)
-    tol = args.tol if args.tol is not None else max(args.stride, 5)
+    if args.tol is not None:
+        tol = args.tol
+    else:
+        # in frame numbers: a birth is seen at the next analysed frame of --other, so up
+        # to one gap between analysed frames late (gaps may be uneven)
+        other_frames = np.asarray(load_cache(args.other).frames if args.other else ref.frames)
+        sampled = other_frames[::max(args.stride, 1)]
+        gaps = [int(np.max(np.diff(f))) for f in (sampled, np.asarray(ref.frames)) if len(f) > 1]
+        tol = max(gaps + [5])
     mj = args.min_jaccard
     summary = compare_root_fates(ref_result, oth_result, tol=tol, min_jaccard=mj)
     rule = ("identical chain set at birth" if mj >= 1.0
@@ -803,11 +835,16 @@ def _cmd_compare_roots(args) -> int:
 
 def _cmd_survival(args) -> int:
     """Lifetimes, competing ends, per-size event rates and time to the target."""
+    import numpy as np
+
     from .cache_io import load_cache
     from .lineage import build_lineages_from_cache
     from .survival import (END_CAUSES, lifetime_survival, segment_lifetimes, size_event_rates,
                            target_incidence, time_to_target)
 
+    if not (np.isfinite(args.dt) and args.dt > 0) or not (0 < args.alpha < 1):
+        print("error: --dt must be positive and --alpha between 0 and 1", file=sys.stderr)
+        return 2
     cache = load_cache(args.cache)
     smap = None
     if args.species or cache.meta.get("species"):
@@ -816,6 +853,7 @@ def _cmd_survival(args) -> int:
         cache, inter_thresh=args.inter_thresh, cluster_min_size=args.cluster_min_size,
         target_config=_target_config(args), species_map=smap,
     )
+    result = _apply_lineage_floor(result, args)
     dt = args.dt
     unit = args.time_unit
     life = segment_lifetimes(result, dt=dt)
@@ -1461,7 +1499,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--other-frac", type=float, default=None,
                    help="inheritance fraction (parent and child) of the second analysis")
     p.add_argument("--tol", type=int, default=None,
-                   help="birth-frame tolerance in frame numbers (default max(stride, 5))")
+                   help="birth-frame tolerance in frame numbers (default the larger of 5 "
+                        "and the largest gap between analysed frames of either analysis)")
     p.add_argument("--min-jaccard", type=float, default=1.0, metavar="J",
                    help="match roots whose chain sets at birth have a Jaccard index of at "
                         "least J, one to one, largest overlap first (default 1: identical sets)")

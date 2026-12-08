@@ -3,8 +3,9 @@
 """Lifetimes, survival, competing ends and event rates of oligomers.
 
 A segment of the lineage graph lives from its first frame until a split, a
-merge, a dissolution ("death") or a rearrangement ends it, or until the run
-ends ("terminal": right-censored).  A segment present in the first analysed
+merge, a many-to-many exchange of chains ("split_merge"), a dissolution
+("death") or a rearrangement ends it, or until the run ends ("terminal":
+right-censored).  A segment present in the first analysed
 frame has an unknown start (left-censored).  This module estimates, with that
 censoring taken into account:
 
@@ -14,7 +15,7 @@ censoring taken into account:
   Aalen-Johansen), since merge, split and dissolution compete;
 - per-size event rates (events per unit time spent at size n), with exact
   Poisson confidence intervals: growth and shrinkage inside a segment, and the
-  merge, split, dissolution and rearrangement that end it;
+  merge, split, split_merge, dissolution and rearrangement that end it;
 - for every root, the time to reach the target size, with dissolution as the
   competing outcome and roots still alive at the end censored.
 
@@ -32,8 +33,31 @@ from typing import Dict, Iterable, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-END_CAUSES = ("merge", "split", "death", "rearrangement")
+#: Every way the lineage tracker can end a segment before the last frame
+#: (``build_lineages_from_cache``): one-to-many split, many-to-one merge,
+#: many-to-many split_merge, dissolution and rearrangement.
+END_CAUSES = ("merge", "split", "split_merge", "death", "rearrangement")
 _CENSORED = ("", "terminal", None)
+
+
+def _is_censor_mark(c) -> bool:
+    """None, NaN of any float type, "" or "terminal"."""
+    if c is None or isinstance(c, str):
+        return c in _CENSORED
+    try:
+        return bool(pd.isna(c))
+    except (TypeError, ValueError):
+        return False
+
+
+def _check_alpha(alpha) -> None:
+    if not (0.0 < float(alpha) < 1.0):
+        raise ValueError(f"alpha must lie strictly between 0 and 1 (got {alpha})")
+
+
+def _check_dt(dt) -> None:
+    if not (np.isfinite(float(dt)) and float(dt) > 0):
+        raise ValueError(f"dt (time per analysed frame) must be positive (got {dt})")
 
 
 # --------------------------------------------------------------------------------------------
@@ -56,8 +80,13 @@ def _risk_table(time, event, entry=None):
         e = np.asarray(entry, dtype=float)
         if e.shape != t.shape:
             raise ValueError("entry must have the same length as time")
+        if np.any(~np.isfinite(e)):
+            raise ValueError("entry times must be finite")
         if np.any(e > t):
             raise ValueError("an entry time is later than its exit time")
+        if np.any((ev != 0) & (t <= e)):
+            raise ValueError("an event at or before its entry time cannot be observed "
+                             "(a subject is at risk only for entry < t <= time)")
         e_sorted = np.sort(e)
         at_risk = np.searchsorted(e_sorted, u, side="left") - n_lt  # #{e < u <= T}
     idx = np.searchsorted(u, t)
@@ -70,7 +99,7 @@ def _risk_table(time, event, entry=None):
 def _km_from_counts(n, d_all, alpha):
     from scipy.stats import norm
 
-    z = float(norm.ppf(1 - alpha / 2))
+    z = float(norm.isf(alpha / 2))  # isf keeps precision for very small alpha
     with np.errstate(divide="ignore", invalid="ignore"):
         frac = np.where(n > 0, d_all / np.maximum(n, 1), 0.0)
         surv = np.cumprod(1.0 - frac)
@@ -102,8 +131,14 @@ def kaplan_meier(time: Sequence[float], observed: Sequence[bool], *,
     Columns: ``time``, ``at_risk``, ``events``, ``censored``, ``survival``,
     ``se`` (Greenwood), ``ci_lower``/``ci_upper`` (log-log, level 1 - alpha;
     NaN once the survival reaches 0), ``cumulative_hazard`` and its standard
-    error.  The first row is time 0 with survival 1 unless events occur at 0.
+    error.  When no exit occurs at time 0, a first row for time 0 with
+    survival 1 is added; its ``at_risk`` counts the subjects under observation
+    at 0 (all of them without ``entry``, else those with entry <= 0).  Every
+    other row, including an observed time 0, follows the at-risk rule.  An observed end at or
+    before its own entry time is impossible under this rule and raises
+    ValueError.
     """
+    _check_alpha(alpha)
     obs = np.asarray(observed, dtype=bool)
     u, n, d, cens = _risk_table(time, obs.astype(int), entry)
     d_all = d.get(1, np.zeros(len(u), dtype=int))
@@ -111,7 +146,9 @@ def kaplan_meier(time: Sequence[float], observed: Sequence[bool], *,
     df = pd.DataFrame(dict(time=u, at_risk=n, events=d_all, censored=cens, survival=surv, se=se,
                            ci_lower=lo, ci_upper=hi, cumulative_hazard=H, cumulative_hazard_se=H_se))
     if len(df) == 0 or df["time"].iloc[0] > 0:
-        first = dict(time=0.0, at_risk=int(n[0]) if len(n) else 0, events=0, censored=0, survival=1.0,
+        # under observation at time 0: everyone without delayed entry, else those entered by 0
+        n0 = len(obs) if entry is None else int(np.sum(np.asarray(entry, dtype=float) <= 0))
+        first = dict(time=0.0, at_risk=n0, events=0, censored=0, survival=1.0,
                      se=0.0, ci_lower=1.0, ci_upper=1.0, cumulative_hazard=0.0, cumulative_hazard_se=0.0)
         df = pd.concat([pd.DataFrame([first]), df], ignore_index=True)
     df.attrs.update(n=int(len(obs)), n_events=int(obs.sum()), alpha=alpha)
@@ -130,9 +167,11 @@ def aalen_johansen(time: Sequence[float], cause: Sequence[Optional[str]], *,
     all-cause Kaplan-Meier, so ``survival + sum(cif)`` = 1 up to rounding.
     ``causes`` fixes the order and set of cause columns (absent ones are 0).
     """
-    lab = ["" if (c is None or (isinstance(c, float) and np.isnan(c)) or c in _CENSORED) else str(c)
-           for c in cause]
+    lab = ["" if _is_censor_mark(c) else str(c) for c in cause]
     names = list(causes) if causes is not None else sorted({c for c in lab if c})
+    reserved = [c for c in names if _is_censor_mark(c)]
+    if reserved:
+        raise ValueError(f"{reserved} mark censoring and cannot be causes")
     extra = sorted({c for c in lab if c and c not in names})
     if extra:
         raise ValueError(f"causes not listed: {extra}")
@@ -161,8 +200,12 @@ def logrank_test(time: Sequence[float], observed: Sequence[bool], group: Sequenc
     """Log-rank test that two or more groups share one survival function.
 
     Returns ``chi2``, ``df``, ``p_value`` and, per group, observed and expected
-    events (``observed``, ``expected``).  Subjects are assumed independent; for
-    segments of one lineage graph that is an approximation.
+    events (``observed``, ``expected``).  ``df`` is k - 1 for the k groups that
+    carry information: a group never at risk together with another group at an
+    event time adds no degree of freedom (with no information at all ``df`` is
+    0 and the p-value NaN).  Subjects are
+    assumed independent; for segments of one lineage graph that is an
+    approximation.
     """
     from scipy.stats import chi2 as chi2_dist
 
@@ -170,6 +213,20 @@ def logrank_test(time: Sequence[float], observed: Sequence[bool], group: Sequenc
     obs = np.asarray(observed, dtype=bool)
     g = np.asarray(group, dtype=object)
     e = None if entry is None else np.asarray(entry, dtype=float)
+    if t.ndim != 1 or obs.shape != t.shape or g.shape != t.shape:
+        raise ValueError("time, observed and group must be 1-D arrays of equal length")
+    if np.any(~np.isfinite(t)) or np.any(t < 0):
+        raise ValueError("times must be finite and non-negative")
+    if pd.isna(pd.Series(g, dtype=object)).any():
+        raise ValueError("every subject needs a group label (found a missing one)")
+    if e is not None:
+        if e.shape != t.shape or np.any(~np.isfinite(e)):
+            raise ValueError("entry must be finite and have the same length as time")
+        if np.any(e > t):
+            raise ValueError("an entry time is later than its exit time")
+        if np.any(obs & (t <= e)):
+            raise ValueError("an event at or before its entry time cannot be observed "
+                             "(a subject is at risk only for entry < t <= time)")
     levels = list(pd.unique(g))
     if len(levels) < 2:
         raise ValueError("the log-rank test needs at least two groups")
@@ -199,8 +256,23 @@ def logrank_test(time: Sequence[float], observed: Sequence[bool], group: Sequenc
             frac_b = np.where(ok, N[b] / np.where(ok, n_tot, 1), 0.0)
             frac_a = np.where(ok, N[a] / np.where(ok, n_tot, 1), 0.0)
             V[a, b] = np.sum(w * frac_a * ((1.0 if a == b else 0.0) - frac_b))
-    stat = float(O_E[:-1] @ np.linalg.pinv(V[:-1, :-1]) @ O_E[:-1])
-    return dict(chi2=stat, df=k - 1, p_value=float(chi2_dist.sf(stat, k - 1)),
+    # A group carries information only if its variance term is positive (it was at
+    # risk, together with another group, at some event time).  Groups without it
+    # add no degree of freedom; among the others one is the reference, as in the
+    # classical k - 1 statistic.  The rank of the reduced matrix is decided at
+    # machine precision, so contrasts on very different scales are all kept.
+    active = np.flatnonzero(np.diag(V) > 0)
+    rank, stat = 0, 0.0
+    if len(active) >= 2:
+        idx = active[:-1]
+        U, sv, _ = np.linalg.svd(V[np.ix_(idx, idx)])
+        keep = sv > sv.max() * len(sv) * np.finfo(float).eps
+        rank = int(keep.sum())
+        if rank:
+            proj = U[:, keep].T @ O_E[idx]
+            stat = float(np.sum(proj ** 2 / sv[keep]))
+    p = float(chi2_dist.sf(stat, rank)) if rank else float("nan")
+    return dict(chi2=stat, df=rank, p_value=p,
                 groups=[str(x) for x in levels],
                 observed=[int(x) for x in D.sum(1)], expected=[float(x) for x in E.sum(1)])
 
@@ -209,8 +281,12 @@ def survival_summary(km: pd.DataFrame, *, tau: Optional[float] = None) -> Dict[s
     """Median survival time with its confidence limits, and the restricted mean.
 
     The median is the first time the survival is at or below 0.5 (NaN if it
-    never is); its limits are the first times the upper and lower confidence
-    bands reach 0.5.  The restricted mean is the area under the survival curve
+    never is); where the floating-point survival lies within 1e-9 of 0.5 and the
+    table has ``at_risk`` and ``events``, the comparison is made on the exact
+    product of (n - d) / n.  Its limits are the first times the upper and lower
+    confidence bands reach 0.5 (where the survival has reached 0 the log-log
+    band is undefined: the lower band then counts as 0, the upper as not
+    crossing).  The restricted mean is the area under the survival curve
     up to ``tau`` (default: the last time in the table).
     """
     t, s = km["time"].to_numpy(float), km["survival"].to_numpy(float)
@@ -224,9 +300,23 @@ def survival_summary(km: pd.DataFrame, *, tau: Optional[float] = None) -> Dict[s
     tau = float(t[-1]) if tau is None else float(tau)
     grid = np.append(t[t < tau], tau)
     rmean = float(np.sum(s[: len(grid) - 1] * np.diff(grid))) if len(grid) > 1 else 0.0
-    return dict(median=first(s <= 0.5),
+    # a product of fractions equal to 1/2 can round just above it: decide the rows
+    # close to 1/2 exactly
+    cross = s <= 0.5
+    near = np.flatnonzero(np.abs(s - 0.5) <= 1e-9)
+    if len(near) and {"at_risk", "events"} <= set(km.columns):
+        from fractions import Fraction
+
+        n_r, d_r = km["at_risk"].to_numpy(), km["events"].to_numpy()
+        near_set, prod = set(int(i) for i in near), Fraction(1)
+        for i in range(int(near.max()) + 1):
+            if n_r[i] > 0 and d_r[i] > 0:
+                prod *= Fraction(int(n_r[i] - d_r[i]), int(n_r[i]))
+            if i in near_set:
+                cross[i] = prod <= Fraction(1, 2)
+    return dict(median=first(cross),
                 median_ci_lower=first(np.nan_to_num(lo_band, nan=0.0) <= 0.5),
-                median_ci_upper=first(np.nan_to_num(hi_band, nan=0.0) <= 0.5),
+                median_ci_upper=first(np.nan_to_num(hi_band, nan=1.0) <= 0.5),
                 restricted_mean=rmean, tau=tau)
 
 
@@ -242,17 +332,24 @@ def _segments_and_last(result):
     return segs, last
 
 
+_LIFETIME_COLUMNS = ["segment_id", "lineage_id", "lineage_label", "start_idx", "end_idx", "start_frame",
+                     "end_frame", "start_event", "end_event", "duration", "time", "observed",
+                     "left_censored", "right_censored", "initial_size", "max_size", "final_size"]
+
+
 def segment_lifetimes(result, *, dt: float = 1.0) -> pd.DataFrame:
     """One row per segment: its lifetime, how it ended and whether it is censored.
 
-    ``end_event`` is ``merge``, ``split``, ``death`` (dissolution below the
-    cluster size), ``rearrangement`` or ``terminal`` (still present in the last
+    ``end_event`` is ``merge``, ``split``, ``split_merge`` (several clusters
+    exchanged chains into several), ``death`` (dissolution below the cluster
+    size), ``rearrangement`` or ``terminal`` (still present in the last
     frame).  ``time`` is ``duration * dt`` for an observed end and
     ``(duration - 1) * dt`` for a right-censored one (see the module docstring);
     ``observed`` is False when right-censored.  ``left_censored`` segments were
     present in the first frame, so their start, and their lifetime, are unknown.
     ``lineage_label`` is the class label of the segment's lineage.
     """
+    _check_dt(dt)
     segs, last = _segments_and_last(result)
     lin = {x.lineage_id: x for x in getattr(result, "lineages", [])}
     rows = []
@@ -270,7 +367,7 @@ def segment_lifetimes(result, *, dt: float = 1.0) -> pd.DataFrame:
             initial_size=int(s.sizes[0]) if s.sizes else 0,
             max_size=int(s.max_size), final_size=int(s.sizes[-1]) if s.sizes else 0,
         ))
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=_LIFETIME_COLUMNS)
 
 
 def _size_class(sizes: pd.Series, bins: Sequence[int]) -> pd.Series:
@@ -298,15 +395,19 @@ def lifetime_survival(result, *, dt: float = 1.0, by: Optional[str] = None,
 
     Returns the Kaplan-Meier table (see :func:`kaplan_meier`) joined with the
     Aalen-Johansen incidence of each end (``cif_merge``, ``cif_split``,
-    ``cif_death``, ``cif_rearrangement``), one block per ``group``.  ``attrs``
+    ``cif_split_merge``, ``cif_death``, ``cif_rearrangement``), one block per
+    ``group``.  ``attrs``
     holds per-group summaries (n, ends by cause, censored, median lifetime with
     confidence limits, restricted mean) and, with two or more groups, the
     log-rank test.
     """
+    _check_dt(dt)
+    _check_alpha(alpha)
     tab = result if isinstance(result, pd.DataFrame) else segment_lifetimes(result, dt=dt)
+    tab = tab.astype({"left_censored": bool, "observed": bool}) if len(tab) else tab
     n_left = int(tab["left_censored"].sum())
     if not include_left_censored:
-        tab = tab[~tab["left_censored"]]
+        tab = tab[~tab["left_censored"].astype(bool)]
     tab = tab.copy()
     if size_bins is not None:
         tab["group"] = _size_class(tab["initial_size"], size_bins)
@@ -327,7 +428,13 @@ def lifetime_survival(result, *, dt: float = 1.0, by: Optional[str] = None,
         summaries[g] = dict(n=int(len(sub)), censored=int((~sub["observed"]).sum()),
                             **{f"ends_{c}": int((sub["end_event"] == c).sum()) for c in END_CAUSES},
                             **survival_summary(km))
-    out = pd.concat(blocks, ignore_index=True) if blocks else pd.DataFrame()
+    if blocks:
+        out = pd.concat(blocks, ignore_index=True)
+    else:
+        cols = (["group"] + list(kaplan_meier([1.0], [True]).columns)
+                + [c for c in aalen_johansen([1.0], ["merge"], causes=END_CAUSES).columns
+                   if c.startswith(("cif_", "events_", "cumhaz_"))])
+        out = pd.DataFrame(columns=cols)
     out.attrs.update(dt=dt, left_censored_excluded=0 if include_left_censored else n_left,
                      groups=summaries)
     if len(summaries) >= 2:
@@ -343,7 +450,7 @@ def size_event_rates(result, *, dt: float = 1.0, alpha: float = 0.05) -> pd.Data
     frame of a right-censored segment has no following frame and is not at
     risk).  In an interval the segment either stays, grows or shrinks
     (``grow``/``shrink``: chains gained or lost inside the segment), or ends by
-    ``merge``, ``split``, ``death`` or ``rearrangement``.  For each size the
+    ``merge``, ``split``, ``split_merge``, ``death`` or ``rearrangement``.  For each size the
     table gives the intervals (``exposure`` = intervals x dt), the counts, the
     rates ``rate_<kind>`` = count / exposure with exact Poisson limits
     (``_lo``/``_hi``, level 1 - alpha), ``rate_any`` for any change, the mean
@@ -352,6 +459,8 @@ def size_event_rates(result, *, dt: float = 1.0, alpha: float = 0.05) -> pd.Data
     """
     from scipy.stats import chi2
 
+    _check_dt(dt)
+    _check_alpha(alpha)
     segs, last = _segments_and_last(result)
     kinds = ("grow", "shrink") + END_CAUSES
     counts: Dict[int, Dict[str, float]] = {}
@@ -375,8 +484,10 @@ def size_event_rates(result, *, dt: float = 1.0, alpha: float = 0.05) -> pd.Data
             c = bucket(sizes[-1])
             c["intervals"] += 1
             end = str(s.event_end)
-            if end in END_CAUSES:
-                c[end] += 1
+            if end not in END_CAUSES:
+                raise ValueError(f"segment {s.segment_id} ends with unknown event {end!r}; "
+                                 f"expected one of {END_CAUSES}")
+            c[end] += 1
     rows = []
     for n in sorted(counts):
         c = counts[n]
@@ -390,7 +501,7 @@ def size_event_rates(result, *, dt: float = 1.0, alpha: float = 0.05) -> pd.Data
         for k, cnt in [(k, int(c[k])) for k in kinds] + [("any", any_change)]:
             if expo > 0:
                 lo = 0.0 if cnt == 0 else chi2.ppf(alpha / 2, 2 * cnt) / 2 / expo
-                hi = chi2.ppf(1 - alpha / 2, 2 * cnt + 2) / 2 / expo
+                hi = chi2.isf(alpha / 2, 2 * cnt + 2) / 2 / expo
                 rate = cnt / expo
             else:
                 lo = hi = rate = float("nan")
@@ -398,7 +509,10 @@ def size_event_rates(result, *, dt: float = 1.0, alpha: float = 0.05) -> pd.Data
         row["mean_chains_gained"] = c["gained"] / c["grow"] if c["grow"] else float("nan")
         row["mean_chains_lost"] = c["lost"] / c["shrink"] if c["shrink"] else float("nan")
         rows.append(row)
-    df = pd.DataFrame(rows)
+    cols = (["size", "intervals", "exposure"] + [f"n_{k}" for k in kinds]
+            + [f"rate_{k}{x}" for k in kinds + ("any",) for x in ("", "_lo", "_hi")]
+            + ["mean_chains_gained", "mean_chains_lost"])
+    df = pd.DataFrame(rows, columns=cols)
     df.attrs.update(dt=dt, alpha=alpha)
     return df
 
@@ -408,8 +522,9 @@ def time_to_target(result, *, dt: float = 1.0, event: str = "threshold",
     """Per root: time from its birth to the target, or to dissolution, or censoring.
 
     Outcome ``target`` for an on-pathway root (:func:`directed_fates`), at the
-    first frame holding ``min_size`` chains in the earliest target segment
-    reachable from it (``event="threshold"``) or at that segment's first frame
+    first frame in which any target segment reachable from it holds
+    ``min_size`` chains (``event="threshold"``) or at the first frame of the
+    earliest-starting reachable target segment
     (``event="start"``, the ``frames_to_target`` of :func:`directed_fates`).
     Outcome ``dissolved`` for an off-pathway root, at the first frame after its
     last descendant.  Roots whose line is still alive without a target
@@ -419,11 +534,14 @@ def time_to_target(result, *, dt: float = 1.0, event: str = "threshold",
     """
     from .lineage import directed_fates, root_target_routes
 
-    df = directed_fates(result)
-    if df.empty:
-        return df.assign(outcome=[], time=[], observed=[])
+    _check_dt(dt)
     if event not in ("threshold", "start"):
         raise ValueError("event must be 'threshold' or 'start'")
+    cols = ["root_id", "lineage_id", "start_idx", "born_in_first_frame", "initial_size", "fate",
+            "outcome", "frames", "time", "observed"]
+    df = directed_fates(result)
+    if df.empty:
+        return pd.DataFrame(columns=cols)
     routes = root_target_routes(result).set_index("root_id")
     rows = []
     for r in df.itertuples():
@@ -439,7 +557,7 @@ def time_to_target(result, *, dt: float = 1.0, event: str = "threshold",
                          born_in_first_frame=bool(r.born_in_first_frame), initial_size=int(r.initial_size),
                          fate=r.fate, outcome=outcome, frames=offset, time=offset * float(dt),
                          observed=bool(outcome)))
-    out = pd.DataFrame(rows)
+    out = pd.DataFrame(rows, columns=cols)
     if not include_first_frame:
         out = out[~out["born_in_first_frame"]].reset_index(drop=True)
     return out

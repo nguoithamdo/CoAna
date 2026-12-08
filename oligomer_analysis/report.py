@@ -19,7 +19,7 @@ safe) with a colorblind-validated palette.
 Typical use::
 
     from oligomer_analysis import load_cache, generate_html_report
-    generate_html_report("cache.npz", "report.html", title="A-beta 128-mer, 330 K")
+    generate_html_report("cache.npz", "report.html", title="Oligomer aggregation, 300 K")
 
 or from the shell::
 

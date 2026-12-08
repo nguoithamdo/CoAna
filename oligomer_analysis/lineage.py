@@ -1094,7 +1094,13 @@ def directed_fates(result: LineageTrackingResult) -> "pd.DataFrame":
 
     segs = sorted(result.segments, key=lambda s: (s.start_idx, s.segment_id))
     cfg = result.target_config
-    last_idx = max((s.end_idx for s in segs), default=-1)
+    # The run ends at the last analysed frame, which may hold no cluster at all
+    # (every chain free); the last segment end would then wrongly count roots
+    # that dissolved there as still alive.
+    if getattr(result, "frames_clusters", None):
+        last_idx = len(result.frames_clusters) - 1
+    else:
+        last_idx = max((s.end_idx for s in segs), default=-1)
     names = list(result.species_map.names) if result.species_map is not None else []
 
     first_target: Dict[str, float] = {}
@@ -1140,6 +1146,12 @@ def directed_fates(result: LineageTrackingResult) -> "pd.DataFrame":
                 row[f"n_{name}_at_birth"] = int(comp0[i])
             row["is_hetero_at_birth"] = int((comp0 > 0).sum()) > 1
         rows.append(row)
+    if not rows:
+        species_cols = ([f"n_{name}_at_birth" for name in names] + ["is_hetero_at_birth"]) if names else []
+        return pd.DataFrame(columns=["root_id", "lineage_id", "start_frame", "start_idx",
+                                     "born_in_first_frame", "initial_size", "reaches_target",
+                                     "frames_to_target", "forward_max_size", "forward_end_idx",
+                                     "forward_span", "alive_at_end", "fate"] + species_cols)
     return pd.DataFrame(rows)
 
 
@@ -1176,6 +1188,9 @@ def _sid_key(sid: str):
     return (int(m.group(1)) if m else float("inf"), str(sid))
 
 
+_MERGE_STARTS = ("merge", "split_merge")
+
+
 def root_target_routes(result, target_config: Optional[TargetStateConfig] = None, *,
                        large_size: Optional[int] = None) -> "pd.DataFrame":
     """How each root reaches the target: through its own growth, or by joining an aggregate.
@@ -1190,13 +1205,22 @@ def root_target_routes(result, target_config: Optional[TargetStateConfig] = None
     - ``target_segment``, ``target_start_idx``: the earliest reachable target
       segment and its first frame (``frames_to_target_start`` equals
       ``directed_fates``' ``frames_to_target``); ``target_threshold_idx`` and
-      ``frames_to_threshold``: the first frame inside it with ``min_size`` chains;
+      ``frames_to_threshold``: the first frame in which any reachable target
+      segment holds ``min_size`` chains, and ``threshold_segment`` that segment
+      (a target segment that starts later can reach the size first);
     - ``merged_with_outside_large``: some descendant starting no later than that
       target segment has a parent that is *not* a descendant of the root and held
       at least ``large_size`` chains (default: the target size) in its last frame,
       i.e. the root's line joined a large cluster it did not build;
       ``largest_outside_merged`` and ``first_large_merge_idx`` give its size and
-      the frame of that merge.
+      the frame of that merge.  The flag covers the root's whole forward
+      history up to that frame, side branches included;
+    - ``merged_on_route_to_target``: the same, restricted to segments on a path
+      from the root to ``target_segment`` that the tracker started with a
+      ``merge`` or ``split_merge`` event, i.e. the route that reached the
+      target passed through a merger with such an outside cluster (a
+      ``rearrangement``, where the parents cover too little of the child to
+      call it a merger, is not counted).
 
     A large cluster reachable from the root by another route is a descendant
     and is not flagged; many-to-many events have no unique founder; an outside
@@ -1248,25 +1272,47 @@ def root_target_routes(result, target_config: Optional[TargetStateConfig] = None
                    reaches_target=bool(reach),
                    reaches_first_target=bool(first is not None and first.segment_id in desc),
                    target_segment=None, target_start_idx=None, target_start_size=None,
-                   target_threshold_idx=None, frames_to_target_start=None, frames_to_threshold=None,
-                   merged_with_outside_large=None, largest_outside_merged=None,
+                   target_threshold_idx=None, threshold_segment=None,
+                   frames_to_target_start=None, frames_to_threshold=None,
+                   merged_with_outside_large=None, merged_on_route_to_target=None,
+                   largest_outside_merged=None,
                    first_large_merge_idx=None)
         if reach:
             T = reach[0]
-            k = next(i for i, v in enumerate(T.sizes) if v >= n_t)
+            thr, thr_seg = min(
+                ((int(x.start_idx) + next(i for i, v in enumerate(x.sizes) if v >= n_t), order(x), x.segment_id)
+                 for x in reach))[0::2]
             merged = [segs[p] for d in desc if int(segs[d].start_idx) <= int(T.start_idx)
                       for p in segs[d].parent_ids if p not in desc]
             large = [p for p in merged if int(p.sizes[-1]) >= large_n]
+            # segments on a path root -> T: descendants of the root that are ancestors of T (or T)
+            anc, queue = set(), deque([T.segment_id])
+            while queue:
+                sid = queue.popleft()
+                if sid in anc or sid not in desc:
+                    continue
+                anc.add(sid)
+                queue.extend(segs[sid].parent_ids)
+            on_route = [segs[p] for d in anc if getattr(segs[d], "event_start", "") in _MERGE_STARTS
+                        for p in segs[d].parent_ids
+                        if p not in desc and int(segs[p].sizes[-1]) >= large_n]
             row.update(target_segment=T.segment_id, target_start_idx=int(T.start_idx),
-                       target_start_size=int(T.sizes[0]), target_threshold_idx=int(T.start_idx) + k,
+                       target_start_size=int(T.sizes[0]), target_threshold_idx=thr,
+                       threshold_segment=thr_seg,
                        frames_to_target_start=int(T.start_idx) - int(root.start_idx),
-                       frames_to_threshold=int(T.start_idx) + k - int(root.start_idx),
+                       frames_to_threshold=thr - int(root.start_idx),
                        merged_with_outside_large=bool(large),
+                       merged_on_route_to_target=bool(on_route),
                        largest_outside_merged=max((int(p.sizes[-1]) for p in merged), default=0),
                        first_large_merge_idx=min((int(p.start_idx) + len(p.sizes) for p in large),
                                                  default=None))
         rows.append(row)
-    df = pd.DataFrame(rows)
+    df = pd.DataFrame(rows, columns=[
+        "root_id", "lineage_id", "root_start_idx", "initial_size", "reaches_target",
+        "reaches_first_target", "target_segment", "target_start_idx", "target_start_size",
+        "target_threshold_idx", "threshold_segment", "frames_to_target_start", "frames_to_threshold",
+        "merged_with_outside_large", "merged_on_route_to_target", "largest_outside_merged",
+        "first_large_merge_idx"])
     df.attrs.update(first_target=None if first is None else first.segment_id,
                     first_target_start_idx=None if first is None else int(first.start_idx),
                     n_targets=len(targets))
@@ -1368,8 +1414,14 @@ def compare_root_fates(reference, other, *, tol: int = 5, min_jaccard: float = 1
     same = matched_on & ref_on
     n_new = int((on["ref_root_id"] == "").sum()) if len(on) else 0
     present = m[m["ref_root_id"] != ""] if len(m) else m
-    fate_of_ref_on = ({r: f for r, f in zip(present["ref_root_id"], present["fate"]) if r in ref_on}
-                      if len(m) else {})
+    # a reference root matched by several roots of ``other`` keeps its best fate there
+    # (on-pathway > uncertain > off-pathway), so it is counted once
+    rank = {"on-pathway": 0, "uncertain": 1, "off-pathway": 2}
+    fate_of_ref_on = {}
+    if len(m):
+        for r, f in zip(present["ref_root_id"], present["fate"]):
+            if r in ref_on and (r not in fate_of_ref_on or rank.get(f, 3) < rank.get(fate_of_ref_on[r], 3)):
+                fate_of_ref_on[r] = f
     ref_chains = ref.set_index("root_id")["chains"] if len(ref) else {}
     ref_on_chains = set().union(*(set(ref_chains[r]) for r in ref_on)) if ref_on else set()
     on_chains = set().union(*(set(c) for c in on["chains"])) if len(on) else set()

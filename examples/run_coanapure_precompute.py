@@ -9,19 +9,21 @@ The resulting ``.npz`` is identical in format to the one produced by the origina
 from oligomer_analysis import load_cache, build_lineages_from_cache, TargetStateConfig
 from oligomer_analysis.coanapure import precompute_cache_pure, PrecomputeConfig
 
-TOPOLOGY = "initial1.pdb"
-TRAJECTORY = "md1_centered_filtered_1956frames.pdb"
-OUT = "cache_coanapure_1956frames.npz"
+# Replace with your own files and system size (here 50 chains x 295 beads, 5001 frames).
+TOPOLOGY = "topology.pdb"
+TRAJECTORY = "traj.pdb"
+N_FRAMES = 5001
+OUT = "cache_coanapure.npz"
 
 cfg = PrecomputeConfig(
     topology_file=TOPOLOGY,
     traj_file=TRAJECTORY,
-    frames=list(range(0, 1956)),
+    frames=list(range(0, N_FRAMES)),
     cutoff_contact=6.5,
     intra_exclude=2,
     segment_mode="atom_blocks",
-    atoms_per_monomer=83,
-    n_monomers=128,
+    atoms_per_monomer=295,
+    n_monomers=50,
 )
 
 # broadcast_box=False (default) reproduces the MDAnalysis pipeline exactly.

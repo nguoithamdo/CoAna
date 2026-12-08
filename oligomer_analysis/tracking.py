@@ -50,15 +50,15 @@ def analyze_from_cache(
         matching bit-for-bit, so existing results stay reproducible.  It is
         known to follow the wrong fragment after splits: when a cluster breaks
         10 -> 8+2 it can record the 2 (and even a stray monomer) instead of the
-        main fragment -- on the reference dataset 14.7 % of all continuation
-        steps do this and 83 % of pathways are affected.
+        main fragment -- in a 50-chain Martini run 53 of 26,691 continuation
+        steps (0.2 %) do this, and they touch 44 of its 67 pathways.
 
         ``"main_fragment"`` continues each pathway with the overlapping cluster
         that shares the **most members** with it (ties broken toward the larger
         cluster, then the older pathway), assigning contended clusters globally
         by descending overlap.  After a 10 -> 8+2 split the pathway follows the
-        8.  This removes the size-crash artifact entirely (0 wrong-branch
-        events on the reference dataset) and is the recommended mode for new
+        8.  This removes the size-crash artifact entirely (no wrong-branch
+        steps in that run) and is the recommended mode for new
         analyses.
     """
     if follow not in ("legacy", "main_fragment"):

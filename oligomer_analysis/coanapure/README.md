@@ -5,7 +5,7 @@ trajectory-facing precomputation) for CoAna. CoAnaPure removes the hard
 dependency on **MDAnalysis** by re-implementing exactly the pieces the
 original `oligomer_analysis.precompute` used.
 
-**Current engine: CoAnaPure 1.3 (coana 3.10.0).** This file was written for
+**Current engine: CoAnaPure 1.3 (coana 3.10.1).** This file was written for
 engine 1.1 and keeps its measurements. What has changed since is listed first;
 the user-facing description of Stage A is section 4 of
 [GUIDE.md](https://github.com/nguoithamdo/CoAna/blob/main/GUIDE.md).
@@ -108,35 +108,22 @@ cfg = PrecomputeConfig(topology_file="conf.gro", traj_file="traj.trr", ...)
 ```bash
 python -m oligomer_analysis.coanapure.benchmark \
     --traj traj.pdb --frames 0:250 \
-    --segment-mode atom_blocks --atoms-per-monomer 83 --n-monomers 128 \
+    --segment-mode atom_blocks --atoms-per-monomer 295 --n-monomers 50 \
     --cutoff 6.5 --intra-exclude 2
 ```
 
 This runs MDAnalysis and CoAnaPure, then prints a per-field comparison and a
-`VERDICT`. On the reference 128-monomer / 250-frame Martini trajectory:
+`VERDICT`. On a Martini trajectory of 50 α-synuclein chains (XTC, every fifth
+of 5001 frames, residue-centre contacts at 6.5 A), the two engines gave the
+same contact matrices in 973 of 1001 frames and the same clusters in all of
+them. In each of the other 28 frames one residue pair differed, and every one
+lay within 6.4e-5 A of the cutoff: MDAnalysis evaluates distances in float32
+and CoAnaPure in float64, so pairs this close to the cutoff can fall on
+opposite sides. `seg_centers` agree to float32 rounding.
 
-- `cmaps` (inter-monomer contact maps), `ninter`, `n_free`, `n_bound`, `frames`,
-  and `boxes` match **exactly** on every frame;
-- `seg_centers` match to ~1e-4 A (float32 rounding only);
-- `nintra`/`ntotal` (intra-monomer bead-contact counts) differ by at most 1 on a
-  handful of frames. This is a distance-cutoff boundary effect: MDAnalysis
-  evaluates distances in float32 and includes/excludes pairs whose true distance
-  is within ~1e-5 A of the 6.5 A cutoff differently from CoAnaPure's float64.
-  CoAnaPure is the more accurate side (verified: MDAnalysis counted a pair at
-  6.500011 A as "in" and one at 6.499980 A as "out").
-
-### Measured performance (128 monomers, cutoff 6.5 A)
-
-| Trajectory | Frames | MDAnalysis | CoAnaPure | Notes |
-| --- | --- | --- | --- | --- |
-| `250frame.pdb` (212 MB) | 250 | 47.8 s | **5.8 s** (8.3x) | full file, both engines |
-| `md1_...1956frames.pdb` (1.66 GB) | 30 | 48.0 s | 57.3 s | subset: MDAnalysis seeks 30 frames lazily; CoAnaPure still streams the whole file |
-| `md1_...1956frames.pdb` (1.66 GB) | 1956 | ~50 min (est.\*) | **90 s** (~35x) | CoAnaPure reads the file once, ~0.15 GB RAM |
-
-\* MDAnalysis processes this multi-model PDB by random access at ~1.6 s/frame,
-so the full trajectory extrapolates to roughly 50 minutes single-threaded.
-CoAnaPure's advantage grows with the fraction of the trajectory analysed, because
-it streams the file once instead of seeking per frame.
+CoAnaPure streams a trajectory once instead of seeking frame by frame, so its
+advantage over the MDAnalysis engine grows with the fraction of the trajectory
+analysed.
 
 ## Important: periodic box behaviour
 

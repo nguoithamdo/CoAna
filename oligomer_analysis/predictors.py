@@ -114,6 +114,16 @@ def _smallworld_terms(cache, seg, k, local_t, members, inter_thresh, n_rand, see
     return small_worldness_S(G, n_rand=n_rand, seed=seed + k + local_t)
 
 
+SEGMENT_FEATURE_COLUMNS = [
+    "segment_id", "lineage_id", "start_frame", "end_frame", "duration", "initial_size", "final_size",
+    "max_size", "mean_size", "growth_rate", "size_slope", "mean_contact_density", "mean_degree",
+    "mean_weighted_contacts", "mean_rg", "n_rg_frames", "initial_weighted_contacts",
+    "final_weighted_contacts", "initial_rg", "final_rg", "left_censored", "right_censored",
+    "contact_persistence", "exchange_fraction", "mean_smallworld_S", "mean_smallworld_C",
+    "mean_smallworld_L", "mean_smallworld_Cr", "mean_smallworld_Lr", "n_smallworld_snapshots",
+]
+
+
 def _last_index(result: LineageTrackingResult) -> int:
     if result.frames_clusters:
         return len(result.frames_clusters) - 1
@@ -191,7 +201,9 @@ def compute_segment_features(
             "mean_contact_density": float(np.nanmean(density)) if len(density) else np.nan,
             "mean_degree": float(np.nanmean(degree)) if len(degree) else np.nan,
             "mean_weighted_contacts": float(np.nanmean(weighted)) if len(weighted) else np.nan,
-            "mean_rg": float(np.nanmean(rg)) if len(rg) else np.nan,
+            "mean_rg": (float(np.mean(np.asarray(rg, dtype=float)[np.isfinite(rg)]))
+                        if np.isfinite(rg).any() else np.nan),
+            "n_rg_frames": int(np.isfinite(np.asarray(rg, dtype=float)).sum()),
             "initial_weighted_contacts": float(weighted[0]) if len(weighted) else np.nan,
             "final_weighted_contacts": float(weighted[-1]) if len(weighted) else np.nan,
             "initial_rg": float(rg[0]) if len(rg) else np.nan,
@@ -205,9 +217,9 @@ def compute_segment_features(
             "mean_smallworld_L": _nanmean([sw.L for sw in sw_list]),
             "mean_smallworld_Cr": _nanmean([sw.Cr for sw in sw_list]),
             "mean_smallworld_Lr": _nanmean([sw.Lr for sw in sw_list]),
-            "n_smallworld_snapshots": int(len(sw_values)),
+            "n_smallworld_snapshots": int(np.isfinite(np.asarray(sw_values, dtype=float)).sum()),
         })
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=SEGMENT_FEATURE_COLUMNS)
 
 
 def segment_timeseries(
@@ -270,29 +282,55 @@ def segment_timeseries(
                 for key in ("S", "C", "L", "Cr", "Lr"):
                     row[f"smallworld_{key}"] = float(getattr(sw, key)) if sw is not None else np.nan
             rows.append(row)
-    return pd.DataFrame(rows)
+    cols = ["segment_id", "lineage_id", "frame_idx", "frame", "size", "weighted_contacts",
+            "contact_density", "mean_degree", "rg"] + [f"n_{name}" for name in names]
+    if smallworld_min_size is not None:
+        cols += [f"smallworld_{key}" for key in ("S", "C", "L", "Cr", "Lr")]
+    return pd.DataFrame(rows, columns=cols)
 
 
 def compute_lineage_features(segment_features: pd.DataFrame) -> pd.DataFrame:
-    """Aggregate segment features to lineage-level predictors."""
+    """Aggregate segment features to lineage-level predictors.
+
+    Per-frame quantities (size, contact density, degree, weighted contacts,
+    Rg) are pooled over all segment-frames of the lineage, i.e. each segment's
+    mean is weighted by its duration (Rg by its frames with a defined Rg,
+    ``n_rg_frames``); the small-world S is weighted by the
+    number of scored snapshots.  Per-segment quantities (growth rate, contact
+    persistence, exchange fraction) are plain means over segments.
+    """
     if segment_features.empty:
-        return pd.DataFrame()
-    agg = segment_features.groupby("lineage_id", dropna=False).agg(
-        n_segments=("segment_id", "count"),
-        total_segment_duration=("duration", "sum"),
-        max_size=("max_size", "max"),
-        mean_size=("mean_size", "mean"),
-        mean_growth_rate=("growth_rate", "mean"),
-        mean_contact_density=("mean_contact_density", "mean"),
-        mean_degree=("mean_degree", "mean"),
-        mean_weighted_contacts=("mean_weighted_contacts", "mean"),
-        mean_rg=("mean_rg", "mean"),
-        mean_contact_persistence=("contact_persistence", "mean"),
-        mean_exchange_fraction=("exchange_fraction", "mean"),
-        mean_smallworld_S=("mean_smallworld_S", "mean"),
-        n_smallworld_snapshots=("n_smallworld_snapshots", "sum"),
-    ).reset_index()
-    return agg
+        return pd.DataFrame(columns=[
+            "lineage_id", "n_segments", "total_segment_duration", "max_size", "mean_size",
+            "mean_growth_rate", "mean_contact_density", "mean_degree", "mean_weighted_contacts",
+            "mean_rg", "mean_contact_persistence", "mean_exchange_fraction", "mean_smallworld_S",
+            "n_smallworld_snapshots"])
+
+    def pooled(sub, col, wcol):
+        x = sub[col].to_numpy(float)
+        w = sub[wcol].to_numpy(float)
+        ok = np.isfinite(x) & (w > 0)
+        return float(np.sum(x[ok] * w[ok]) / np.sum(w[ok])) if ok.any() else np.nan
+
+    rows = []
+    for lid, sub in segment_features.groupby("lineage_id", dropna=False, sort=True):
+        rows.append({
+            "lineage_id": lid,
+            "n_segments": int(len(sub)),
+            "total_segment_duration": int(sub["duration"].sum()),
+            "max_size": sub["max_size"].max(),
+            "mean_size": pooled(sub, "mean_size", "duration"),
+            "mean_growth_rate": sub["growth_rate"].mean(),
+            "mean_contact_density": pooled(sub, "mean_contact_density", "duration"),
+            "mean_degree": pooled(sub, "mean_degree", "duration"),
+            "mean_weighted_contacts": pooled(sub, "mean_weighted_contacts", "duration"),
+            "mean_rg": pooled(sub, "mean_rg", "n_rg_frames" if "n_rg_frames" in sub else "duration"),
+            "mean_contact_persistence": sub["contact_persistence"].mean(),
+            "mean_exchange_fraction": sub["exchange_fraction"].mean(),
+            "mean_smallworld_S": pooled(sub, "mean_smallworld_S", "n_smallworld_snapshots"),
+            "n_smallworld_snapshots": int(sub["n_smallworld_snapshots"].sum()),
+        })
+    return pd.DataFrame(rows)
 
 
 def build_feature_table(cache: ContactCache, result: LineageTrackingResult, *, inter_thresh: int, include_commitment: bool = True) -> pd.DataFrame:

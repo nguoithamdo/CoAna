@@ -142,22 +142,28 @@ def test_precompute_pure_runs(tmp_path):
 # --------------------------------------------------------------------------- #
 # Optional cross-check against MDAnalysis
 # --------------------------------------------------------------------------- #
+REFERENCE_PDB = os.environ.get("COANA_REFERENCE_PDB", "")
+# "<atoms per monomer>x<monomers>" of that PDB, e.g. "295x50"
+REFERENCE_LAYOUT = os.environ.get("COANA_REFERENCE_LAYOUT", "")
+
+
 @pytest.mark.skipif(
-    not os.path.exists(r"E:\LinuxData\project\People\Thu_huongdan_2025\NganKHSK\500frame.pdb"),
-    reason="reference Martini PDB not available",
+    not (REFERENCE_PDB and os.path.exists(REFERENCE_PDB) and "x" in REFERENCE_LAYOUT),
+    reason="set COANA_REFERENCE_PDB (a multi-model PDB of equal chains) and COANA_REFERENCE_LAYOUT (e.g. 295x50) to run",
 )
 def test_matches_mdanalysis_single_frame():
     mda = pytest.importorskip("MDAnalysis")
     from oligomer_analysis.precompute import precompute_cache
 
-    ref = r"E:\LinuxData\project\People\Thu_huongdan_2025\NganKHSK\500frame.pdb"
+    ref = REFERENCE_PDB
+    per_monomer, n_monomers = (int(v) for v in REFERENCE_LAYOUT.split("x"))
     import tempfile
 
     with tempfile.TemporaryDirectory() as d:
         common = dict(
             topology_file=None, traj_file=ref, frames=[0],
             cutoff_contact=6.5, intra_exclude=2,
-            segment_mode="atom_blocks", atoms_per_monomer=83, n_monomers=128,
+            segment_mode="atom_blocks", atoms_per_monomer=per_monomer, n_monomers=n_monomers,
         )
         mda_npz = os.path.join(d, "mda.npz")
         pure_npz = os.path.join(d, "pure.npz")

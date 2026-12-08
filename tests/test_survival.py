@@ -207,3 +207,58 @@ def test_jaccard_matching(designed):
 def test_jaccard_matching_is_one_to_one(designed):
     m = match_roots(designed, designed, min_jaccard=0.1)
     assert (m["ref_root_id"] == m["root_id"]).all() and (m["chain_jaccard"] == 1.0).all()
+
+
+# --------------------------------------------------------------------------
+# many-to-many exchange (split_merge) and a run that ends with every chain free
+# --------------------------------------------------------------------------
+
+def _exchange_cmaps():
+    # frame 0 empty; frames 1-2: A = 0-3 and B = 4-7; frames 3-4: C = {0,1,4,5}
+    # and D = {2,3,6,7} (each shares half of each parent: one split_merge event);
+    # frame 5: every chain free, so C and D dissolve one frame before the end.
+    out = []
+    for t in range(6):
+        if t in (1, 2):
+            g = [(0, 1, 2, 3), (4, 5, 6, 7)]
+        elif t in (3, 4):
+            g = [(0, 1, 4, 5), (2, 3, 6, 7)]
+        else:
+            g = []
+        out.append(_cmap(g))
+    return out
+
+
+@pytest.fixture()
+def exchange():
+    cache = cache_from_cmaps(_exchange_cmaps(), frames=list(range(6)))
+    return build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2, target_config=TARGET)
+
+
+def test_split_merge_is_a_competing_end(exchange):
+    from oligomer_analysis import END_CAUSES
+
+    assert "split_merge" in END_CAUSES
+    life = segment_lifetimes(exchange).sort_values("start_idx")
+    assert list(life["end_event"]) == ["split_merge", "split_merge", "death", "death"]
+    assert list(life["time"]) == [2, 2, 2, 2] and life["observed"].all()
+    tab = lifetime_survival(exchange)
+    g = tab.attrs["groups"]["all"]
+    assert g["n"] == 4 and g["ends_split_merge"] == 2 and g["ends_death"] == 2 and g["censored"] == 0
+    last = tab.iloc[-1]
+    assert last["cif_split_merge"] == pytest.approx(0.5) and last["cif_death"] == pytest.approx(0.5)
+    r = size_event_rates(exchange).set_index("size")
+    # four tetramers: one interval inside each plus the one in which it ends
+    assert r.at[4, "intervals"] == 8 and r.at[4, "n_split_merge"] == 2 and r.at[4, "n_death"] == 2
+    assert r.at[4, "rate_any"] == pytest.approx(4 / 8)
+
+
+def test_directed_fate_when_the_last_frame_has_no_cluster(exchange):
+    from oligomer_analysis import directed_fates
+
+    df = directed_fates(exchange)
+    # both roots' descendants dissolve at frame 4, before the last frame (5)
+    assert list(df["fate"]) == ["off-pathway", "off-pathway"]
+    assert not df["alive_at_end"].any()
+    tt = time_to_target(exchange)
+    assert list(tt["outcome"]) == ["dissolved", "dissolved"] and list(tt["frames"]) == [4, 4]

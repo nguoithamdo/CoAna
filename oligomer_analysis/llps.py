@@ -119,7 +119,7 @@ def compute_density_grid_for_frame(
 
     The raw histogram is smoothed over ``smoothing_cells`` grid cells before any
     threshold is applied.  Without that, the field is a set of unit spikes --
-    with 128 chains in a 24^3 grid essentially every occupied cell holds exactly
+    with about a hundred chains in a 24^3 grid essentially every occupied cell holds exactly
     one chain -- the quantile of those counts is 1, ``density >= 1`` selects
     every occupied cell, and since every chain sits in an occupied cell the
     dense fraction is identically 1.0 for every frame of every trajectory.

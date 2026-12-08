@@ -196,7 +196,7 @@ def build_timeline_payload(
         on/off-pathway colouring.  Defaults to
         :class:`~oligomer_analysis.TargetStateConfig` defaults (size >= 10 held
         for >= 5 frames) — revisit it for systems much smaller or larger than
-        the 128-monomer reference run.
+        a few tens of chains.
     lineage_result
         Skip lineage construction and export this result instead.  Use it to
         avoid rebuilding lineages you already have in hand; ``cache`` is then

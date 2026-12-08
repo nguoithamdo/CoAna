@@ -15,8 +15,8 @@ One command, any Stage A cache:
 coana timeline my_cache.npz -o MY_TIMELINE.html
 ```
 
-Everything that shapes the page is a flag, so a system unlike the 128-monomer
-reference run does not need code edits:
+Everything that shapes the page is a flag, so a system unlike the reference
+run does not need code edits:
 
 ```bash
 coana timeline my_cache.npz -o MY_TIMELINE.html \
@@ -27,7 +27,7 @@ coana timeline my_cache.npz -o MY_TIMELINE.html \
 
 `--min-size/--min-duration/--min-contribution` define the target state, which
 decides the on/off-pathway colouring — revisit them for a system much smaller
-or larger than 128 monomers, where "size >= 10 held for >= 5 frames" may make
+or larger than 50 monomers, where "size >= 10 held for >= 5 frames" may make
 no sense. `coana timeline --help` lists them all; the defaults reproduce
 `build_lineages_from_cache`.
 
@@ -46,7 +46,7 @@ The two-step form keeps the intermediate JSON, which is useful for diffing two
 runs or feeding a different renderer:
 
 ```bash
-python docs/lineage_timeline/export_lineage_timeline.py   # cache  -> out/lineage_timeline.json
+python docs/lineage_timeline/export_lineage_timeline.py --cache my_cache.npz   # -> out/lineage_timeline.json
 python docs/lineage_timeline/build_timeline_html.py       # json   -> LINEAGE_TIMELINE.html (project root)
 node   docs/lineage_timeline/smoke_test.js                # 29 checks against the built page
 ```
@@ -55,7 +55,7 @@ Both scripts accept `--cache`/`--out`, the same lineage and target flags as
 `coana timeline`, and `--frame-lo/--frame-hi`:
 
 ```bash
-python docs/lineage_timeline/export_lineage_timeline.py --frame-lo 640 --frame-hi 820
+python docs/lineage_timeline/export_lineage_timeline.py --cache my_cache.npz --frame-lo 640 --frame-hi 820
 ```
 
 Both are thin wrappers: the implementation lives in

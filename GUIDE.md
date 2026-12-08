@@ -1,13 +1,14 @@
 # CoAna User Guide
 
-**Package:** `coana` 3.10.0 · **Engine:** CoAnaPure 1.3 · **Guide date:** 2026-12-07
+**Package:** `coana` 3.10.1 · **Engine:** CoAnaPure 1.3 · **Guide date:** 2026-12-08
 
 A complete, example-driven guide to the toolkit: from a raw MD trajectory to
 oligomer contact maps, aggregation-pathway tracking, split/merge-aware lineage
 and fate analysis, lifetimes and rates, publication figures, and the
-one-command HTML report. Numbers quoted in sections 3–14 come from a reference
-dataset (a Martini system of 128 monomers × 83 beads, 1956 frames), produced
-with the code shown next to them when those sections were written (3.5.1).
+one-command HTML report. Numbers quoted in sections 3–14 come from the
+reference run: 50 α-synuclein chains in Martini 3, 5 µs saved every 1 ns
+(5001 frames, the run shown in the README), computed with the code shown next
+to them (3.10).
 Sections 17–19 use small designed systems whose answers are known by
 construction.
 
@@ -90,14 +91,14 @@ trajectory again.
 ```bash
 pip install coana        # from PyPI; installs the `coana` command
 pip install .            # or from the package directory
-coana version            # -> coana 3.10.0 (CoAnaPure engine 1.3)
+coana version            # -> coana 3.10.1 (CoAnaPure engine 1.3)
 coana citations          # what to cite for the version you installed
 python -m pytest tests -q   # optional self-check from a checkout: 328 passed, 1 skipped
 ```
 
 The import name is `coana`; `oligomer_analysis`, used throughout this guide,
 is the same package under its older name, and both names refer to the same
-objects. Install one exact version for a paper (`pip install coana==3.10.0`)
+objects. Install one exact version for a paper (`pip install coana==3.10.1`)
 and quote it with the DOI that `coana citations` prints.
 
 Requirements: Python ≥ 3.10 with NumPy, SciPy, pandas, matplotlib (plus
@@ -123,18 +124,17 @@ if str(PROJECT_ROOT) not in sys.path:
 
 ```bash
 # 1. Stage A: build the contact cache (all CPU cores, crash-safe)
-coana precompute --traj md1_centered_filtered_1956frames.pdb \
-    --topology initial1.pdb --frames all \
+coana precompute --traj prod.xtc --topology prod.gro --frames all \
     --cutoff 6.5 --intra-exclude 2 \
-    --segment-mode atom_blocks --atoms-per-monomer 83 --n-monomers 128 \
-    --n-jobs -1 --parallel process --checkpoint-every 200 --resume \
+    --segment-mode atom_blocks --atoms-per-monomer 295 --n-monomers 50 \
+    --n-jobs -1 --checkpoint-every 200 --resume \
     -o cache_cut6.5.npz
 
 # 2. Sanity-check what was computed
 coana info cache_cut6.5.npz
 
 # 3. One self-contained HTML analysis report (figures embedded, prints to PDF)
-coana report cache_cut6.5.npz -o report.html --title "128-mer aggregation" --max-size 100
+coana report cache_cut6.5.npz -o report.html --title "α-synuclein aggregation" --max-size 50
 ```
 
 The same from Python:
@@ -145,14 +145,14 @@ from oligomer_analysis import (
 )
 
 cfg = PrecomputeConfig(
-    topology_file="initial1.pdb",
-    traj_file="md1_centered_filtered_1956frames.pdb",
-    frames=list(range(1956)),
+    topology_file="prod.gro",
+    traj_file="prod.xtc",
+    frames=list(range(5001)),
     cutoff_contact=6.5, intra_exclude=2, n_jobs=-1,
-    segment_mode="atom_blocks", atoms_per_monomer=83, n_monomers=128,
+    segment_mode="atom_blocks", atoms_per_monomer=295, n_monomers=50,
 )
-precompute_cache_pure(cfg, out_npz="cache_cut6.5.npz", parallel="process")
-generate_html_report("cache_cut6.5.npz", "report.html", title="128-mer aggregation")
+precompute_cache_pure(cfg, out_npz="cache_cut6.5.npz")
+generate_html_report("cache_cut6.5.npz", "report.html", title="α-synuclein aggregation")
 ```
 
 ## 4. Stage A: building the contact cache
@@ -172,12 +172,14 @@ Coordinates from GRO/TRR/XTC are converted nm → Å automatically.
 ### 4.2 Defining monomers (segment modes)
 
 The single most common pitfall in large Martini systems: **PDB chain IDs are
-one character**, so a 128-monomer system may be read as ~63 "chains" — merging
-distinct monomers and silently corrupting every count. Diagnose with:
+one character**, so a system with more chains than there are one-character
+IDs reuses them, and Stage A may then read far fewer "chains" than there are
+monomers, merging distinct monomers and silently corrupting every count.
+Diagnose with:
 
 ```python
 from oligomer_analysis import pdb_chain_id_summary
-pdb_chain_id_summary("initial1.pdb", atoms_per_monomer=83)
+pdb_chain_id_summary("topology.pdb", atoms_per_monomer=295)
 ```
 
 Then pick the segment mode that matches your topology:
@@ -187,7 +189,7 @@ Then pick the segment mode that matches your topology:
 | `"mdanalysis"` (default) | unique chain-ID values | small systems with truly unique chain IDs |
 | `"atom_blocks"` | `monomer = atom_index // atoms_per_monomer` | **the safe choice for large Martini PDBs**; equal-size monomers |
 | `"residue_blocks"` | consecutive residue blocks of `residues_per_monomer` | monomers defined by residue count |
-| `"atom_counts"` | explicit per-monomer atom counts, `monomer_atom_counts=[83, 83, 120, ...]` | mixed systems with unequal monomers |
+| `"atom_counts"` | explicit per-monomer atom counts, `monomer_atom_counts=[295, 295, 120, ...]` | mixed systems with unequal monomers |
 
 ### 4.3 Atom selection
 
@@ -204,7 +206,7 @@ Grammar (one clause, optionally negated; ranges are inclusive):
 ```
 all
 [not] resname NAME [NAME ...]     e.g. "not resname W ION NA CL"
-[not] resid RANGE [RANGE ...]     e.g. "resid 1-128"
+[not] resid RANGE [RANGE ...]     e.g. "resid 1-140"
 [not] chain ID [ID ...]           e.g. "chain A B"
 [not] index RANGE [RANGE ...]     e.g. "index 0-9959"   (0-based atom index)
 ```
@@ -254,17 +256,16 @@ precompute_cache_pure(cfg, out_npz="cache.npz", parallel="process")   # processe
 ```
 
 - **Threads** (`cfg.n_jobs`, default mode) parallelise only the contact math.
-  On parse-bound trajectories they add ~10 % at best.
+  On trajectories whose cost is dominated by parsing they add little.
 - **`parallel="process"`** distributes whole frame chunks — *parsing
   included* — across worker processes that seek through the byte-offset
-  index (built automatically). This is the mode that scales: on the
-  reference 1.66 GB trajectory, 44.8 s serial → **13.0 s** on 8 cores, with
-  byte-identical output. PDB input only; other formats fall back to threads
-  with a warning.
+  index (built automatically). This is the mode that scales with the number
+  of cores on large PDB trajectories, with byte-identical output. PDB input
+  only; other formats fall back to threads with a warning.
 - **The index** (`coana index traj.pdb`, or automatic) is a one-off byte-offset
   sidecar (`<traj>.coanapure-index.npz`, staleness-checked) that also makes
-  sparse frame subsets seek directly: a 56-frame tail of the reference file
-  drops from 26.6 s to 1.3 s.
+  sparse frame subsets seek directly instead of reading the file from the
+  start.
 
 Full measured tables for every version and mode: engine report §6.6–§6.7.
 
@@ -328,8 +329,8 @@ Every command prints its options with `--help`. `--contact-mode` chooses how
 a contact is decided: `residue_cog` (default, the distance between residue
 centres of geometry) or `min_atom` (the minimum distance over all atom pairs).
 
-Frame specifications use Python slice semantics: `0:1956` = frames 0..1955
-(stop exclusive), `0:1956:5` = every 5th, `0,10,20` = a list, `all` = the
+Frame specifications use Python slice semantics: `0:5001` = frames 0..5000
+(stop exclusive), `0:5001:5` = every 5th, `0,10,20` = a list, `all` = the
 whole trajectory (frame count resolved via the index or format headers).
 `python -m oligomer_analysis …` is equivalent to `coana …`.
 
@@ -411,18 +412,19 @@ res = analyze_from_cache(
 finished = res["finished"]          # list of Pathway objects
 best = max(finished, key=lambda p: (p.duration, max(p.sizes)))
 print(best.label, best.duration, max(best.sizes))
-# reference dataset: 1261 pathways; the longest lives 113 frames and reaches size 80
+# reference run: 67 pathways; the longest lives 3333 frames and reaches size 5
 ```
 
 > **Recommended for new analyses: `follow="main_fragment"`.** The default
 > (`follow="legacy"`) reproduces the historical tracker bit-for-bit — including
 > a known artifact where, after a split like 10 = 8 + 2, the pathway follows
-> the *small* fragment (sizes crash to 1–2 and recover; on the reference
-> dataset 14.7 % of continuation steps and 83 % of pathways are affected). With
+> the *small* fragment (sizes crash to 1–2 and recover; in the reference run
+> 53 of 26,691 continuation steps, 0.2 %, take the wrong fragment, and they
+> touch 44 of the 67 pathways). With
 > `analyze_from_cache(..., follow="main_fragment")` each pathway follows the
-> fragment sharing the most members (ties to the larger cluster): zero
-> artifact events, 752 coherent pathways instead of 1,261, and the longest
-> pathway lives 705 frames instead of 113.
+> fragment sharing the most members (ties to the larger cluster): no wrong
+> steps, 40 pathways instead of 67, and the longest pathway lasts the whole
+> run (5001 frames).
 
 ### Size evolution of all pathways
 
@@ -521,9 +523,9 @@ from oligomer_analysis import lineage_summary_dataframe
 summary = lineage_summary_dataframe(result)   # one row per lineage
 ```
 
-On the reference dataset this yields **2,165 lineages** (1,712 on-pathway,
-159 off-pathway, 294 uncertain) built from 9,790 segments linked by 9,102
-split/merge/birth/death events.
+On the reference run this yields **68 lineages** (32 on-pathway,
+1 off-pathway, 35 uncertain) built from 345 segments linked by 325
+split, merge, birth and death events.
 
 The classifier is a transparent rule set (auditable, not fitted): reached the
 target → on-pathway; high future contribution and low trap score →
@@ -534,8 +536,8 @@ Read the two on-pathway routes separately. The second (*material*) rule labels
 a lineage on-pathway when most chains of one of its clusters later belong to a
 target segment, so a dimer that lived two frames and whose chains were later
 recruited into the aggregate is on-pathway too. The column `target_reached`
-says which lineages contain a target segment themselves; in a 50-chain Martini
-example, 1 of 32 on-pathway lineages did and 31 were one-segment dimers.
+says which lineages contain a target segment themselves; in the reference
+run, 1 of the 32 on-pathway lineages did.
 
 ### Directed fates of roots
 
@@ -564,14 +566,14 @@ root takes to reach the target when dissolution competes with it (§19.3).
 
 ### Lineage graph
 
-On a system this size the full-run graph (9,790 segments) is unreadable —
-zoom into the window you care about with `subset_cache_by_frames` and rebuild
+On a long run the full graph (345 segments here, many thousands in larger
+systems) is hard to read; zoom into the window you care about with `subset_cache_by_frames` and rebuild
 the lineages there (tracking a subset is fast):
 
 ```python
 from oligomer_analysis import plot_lineage_graph, subset_cache_by_frames
 
-window = subset_cache_by_frames(cache, range(650, 801))   # the active phase
+window = subset_cache_by_frames(cache, range(0, 301))     # the first 300 ns
 result_win = build_lineages_from_cache(
     window, inter_thresh=1, cluster_min_size=2, overlap_min=1,
     parent_frac_min=0.30, child_frac_min=0.30, union_cover_min=0.70,
@@ -581,7 +583,7 @@ plot_lineage_graph(result_win, calibration=cal, node_size_by="max_size",
                    show_labels=False)
 ```
 
-*Frames 650–800 (179 lineages, 513 segments): nodes are oligomer episodes
+*Frames 0–300 (37 lineages, 92 segments): nodes are oligomer episodes
 (sized by max size, colored by fate class); edges are split/merge events,
 colored by event type. The large on-pathway families sit at the centre;
 short-lived off-pathway and uncertain episodes ring the outside. A lineage
@@ -734,14 +736,14 @@ PDF from any browser):
 
 ```bash
 coana report cache_cut6.5.npz -o report.html \
-    --title "128-mer oligomer aggregation" --max-size 100 \
+    --title "α-synuclein aggregation" --max-size 50 \
     --inter-thresh 1 --min-size 10 --min-duration 5 --min-contribution 0.70
 ```
 
 ```python
 from oligomer_analysis import generate_html_report
 generate_html_report("cache_cut6.5.npz", "report.html",
-                     title="128-mer oligomer aggregation")
+                     title="α-synuclein aggregation")
 ```
 
 The report contains: headline stat tiles, the full run configuration and
@@ -750,8 +752,7 @@ population statistics and tables, contact maps, the lineage/fate analysis,
 reproducibility metadata (including the exact regeneration command), and an
 engine-capabilities appendix. `--no-lineage` skips the slow lineage build for
 a quick population-only report. Figures render headless (Agg), so the report
-can be generated inside a batch job. The report of the reference run
-(1956 frames) is one 1.7 MB file.
+can be generated inside a batch job.
 
 ### The interactive lineage timeline
 
@@ -773,11 +774,10 @@ generate_lineage_timeline("cache_cut6.5.npz", "TIMELINE.html", frame_lo=640, fra
 
 The lineage flags match `build_lineages_from_cache` and the `--min-*` flags
 define the target state that drives the on/off-pathway colouring, so a system
-unlike the 128-monomer reference run is a matter of flags, not code. Cost grows
-with the number of *segments*, not frames, so window a long trajectory to keep
-the page responsive. The page of the full reference run (1956 frames, 9790
-segments) is 4.1 MB; `docs/lineage_timeline/README.md` documents the page's
-marks and controls.
+unlike the reference run is a matter of flags, not code. Cost grows with the
+number of *segments*, not frames, so window a long trajectory to keep the page
+responsive; `docs/lineage_timeline/README.md` documents the page's marks and
+controls.
 
 ## 14. Running on an HPC cluster
 
@@ -787,15 +787,14 @@ A minimal batch script:
 #SBATCH --cpus-per-task=16 --mem=8G --time=01:00:00
 coana precompute --traj traj.pdb --topology topo.pdb --frames all \
     --cutoff 6.5 --intra-exclude 2 \
-    --segment-mode atom_blocks --atoms-per-monomer 83 --n-monomers 128 \
+    --segment-mode atom_blocks --atoms-per-monomer 295 --n-monomers 50 \
     --n-jobs "$SLURM_CPUS_PER_TASK" --parallel process \
     --checkpoint-every 200 --resume -o cache.npz
 coana report cache.npz -o report.html
 ```
 
 Why this works well on a cluster: coordinates are streamed frame by frame and
-never loaded whole (the 1.66 GB reference runs in <0.5 GB serial; the chain
-contact maps are kept until the cache is written, so memory grows with the
+never loaded whole (the chain contact maps are kept until the cache is written, so memory grows with the
 number of frames and the square of the number of chains),
 process-parallel parsing that scales with
 the node's cores, checkpoint/resume so walltime kills cost nothing (resubmit
@@ -825,7 +824,7 @@ you `rsync` home.
 
 ## 16. Troubleshooting and FAQ
 
-**"My 128-monomer system shows only ~63 segments."**
+**"My PDB system shows fewer segments than it has monomers."**
 Chain-ID reuse — use `segment_mode="atom_blocks"` (§4.2).
 
 **"`coana precompute` stops with 'No periodic box in this trajectory'."**
@@ -1186,11 +1185,15 @@ system every chain touches every other, so S = 1: a complete graph is not a
 small world. Read S together with its terms; S alone cannot tell high
 clustering from short paths.
 
-`--per-lineage` pools the segments of each lineage. `--timeseries` writes the
+`--per-lineage` pools the segments of each lineage: per-frame quantities (size, contact
+density, degree, weighted contacts, Rg) are averaged over all segment-frames, so a
+long segment weighs more than a one-frame one; S is weighted by its scored
+snapshots; growth rate, persistence and exchange are plain means over segments. `--timeseries` writes the
 same quantities **frame by frame** (one row per segment and frame, plus the
 chain count of each species when the cache has a species map); `--segments`
 restricts it to the segments you name, which keeps the file small.
-`--min-seg-duration N` writes only segments lasting at least N frames.
+`--min-seg-duration N` writes only segments lasting at least N frames (in both
+files). Small-world counts include only snapshots with a finite S.
 
 ```python
 from oligomer_analysis import (
@@ -1214,16 +1217,17 @@ coana features cache.npz --routes routes.csv        # or: coana lineage --routes
 
 ```
 targets : 1 target segments; first seg3 at frame index 3
-roots   : 3; 2 reach a target, 2 the first one, 0 by joining a large cluster they did not build
+roots   : 3; 2 reach a target, 2 the first one, 0 through a merger with a large cluster they did not build on the route to the target (merge events only)
 ```
 
 | Column | Meaning |
 |---|---|
 | `reaches_target`, `reaches_first_target` | a target segment is among the root's descendants; the earliest target segment of the trajectory is |
 | `target_segment`, `target_start_idx`, `target_start_size` | the earliest target segment the root reaches, its first frame and its size there |
-| `target_threshold_idx` | the first frame in which that segment holds the target size |
+| `target_threshold_idx`, `threshold_segment` | the first frame in which any target segment the root reaches holds the target size, and that segment (a target segment that starts later can reach the size first) |
 | `frames_to_target_start`, `frames_to_threshold` | frames from the root's birth to those two moments (the first equals `frames_to_target` of the directed-fate table) |
-| `merged_with_outside_large`, `largest_outside_merged`, `first_large_merge_idx` | the root's line merged with a cluster of at least `--large-size` chains (default: the target size) that does not descend from the root; its size and the frame of the merger |
+| `merged_with_outside_large`, `largest_outside_merged`, `first_large_merge_idx` | some segment of the root's forward history (side branches included), starting no later than the target segment, merged with a cluster of at least `--large-size` chains (default: the target size) that does not descend from the root; its size and the frame of the merger |
+| `merged_on_route_to_target` | the same, counted only on the segments that lead from the root to `target_segment` and that the tracker started with a `merge` or `split_merge` event (a `rearrangement` is not counted); this is the count the command prints |
 
 In the designed system both trimers reach the target segment two frames after
 their birth and the target size four frames after it, and neither joined a
@@ -1247,9 +1251,10 @@ coana compare-roots cache.npz --other-min-size 12                # another targe
 ```
 
 Two roots match when they have the same chains at birth and their birth
-frames (original frame numbers) differ by at most `--tol` (default
-max(stride, 5)). Use a tolerance of at least the stride: a birth is seen only
-at the next sampled frame. `-o` writes the roots of the second analysis with
+frames (original frame numbers) differ by at most `--tol` (default: the larger
+of 5 and the largest gap between the analysed frames of either analysis, in
+frame numbers). A birth is seen
+only at the next sampled frame, so a smaller tolerance misses matches. `-o` writes the roots of the second analysis with
 `ref_root_id` and `ref_fate`.
 
 Printed counts: `roots` and `on` of the second analysis;
@@ -1379,7 +1384,9 @@ curve up to the last time, which is defined even when the median is not.
 into 2–4, 5–9 and 10+ chains; `--by lineage_label` (or any column of the
 lifetime table) splits by that column. Each group gets its own block and
 summary, and a **log-rank test** compares the survival curves of the groups.
-The test assumes independent subjects. Segments of one lineage graph are not
+Its degrees of freedom are the number of groups that carry information minus
+one (a group with nobody at risk at any event time adds none). The test
+assumes independent subjects. Segments of one lineage graph are not
 strictly independent, so read its p-value as a guide, not as a proof.
 
 ```python
@@ -1530,6 +1537,6 @@ CLI: `coana precompute | index | info | report | timeline | benchmark | species 
 
 ---
 
-*Guide for coana 3.10.0 / CoAnaPure 1.3. Sections 1–17 were written for 3.5.1
+*Guide for coana 3.10.1 / CoAnaPure 1.3. Sections 1–17 were written for 3.5.1
 and are kept current where behaviour changed; sections 18 and 19 were added
 for 3.9 and 3.10.*

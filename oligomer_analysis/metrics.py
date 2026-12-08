@@ -93,8 +93,7 @@ def compute_free_energy_from_sizes(
     profile is exactly ``ln(c_max / c_min)``: with a single pathway's sizes,
     ``c_min`` is almost always 1, so the range is ``ln(c_max)`` and is set by how
     long the pathway lingered at its most-visited size rather than by any
-    thermodynamics.  On the reference 128-mer run, between 12% and 58% of bins
-    rest on a single frame.  ``F_stderr`` reports ``1/sqrt(count)``, or
+    thermodynamics, and many bins may rest on a single frame.  ``F_stderr`` reports ``1/sqrt(count)``, or
     ``sqrt(2*tau/count)`` when ``autocorr_aware`` and the sizes are correlated,
     which for a one-frame bin is 1 kT.
 

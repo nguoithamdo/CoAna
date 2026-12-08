@@ -116,6 +116,41 @@ METHOD_REFERENCES: List[Reference] = [
         "}",
     ),
     Reference(
+        "kaplan1958",
+        "Kaplan-Meier survival of oligomer lifetimes (coana survival, kaplan_meier, lifetime_survival)",
+        "Kaplan, E. L. & Meier, P. (1958). Nonparametric estimation from incomplete "
+        "observations. J. Am. Stat. Assoc. 53, 457-481.",
+        "10.1080/01621459.1958.10501452",
+        "@article{kaplan1958,\n"
+        "  author = {Kaplan, E. L. and Meier, Paul},\n"
+        "  title = {Nonparametric Estimation from Incomplete Observations},\n"
+        "  journal = {Journal of the American Statistical Association},\n"
+        "  volume = {53},\n"
+        "  number = {282},\n"
+        "  pages = {457--481},\n"
+        "  year = {1958},\n"
+        "  doi = {10.1080/01621459.1958.10501452}\n"
+        "}",
+    ),
+    Reference(
+        "putter2007",
+        "Competing ends and time to target: cumulative incidence (Aalen-Johansen) "
+        "(coana survival, aalen_johansen, target_incidence)",
+        "Putter, H., Fiocco, M. & Geskus, R. B. (2007). Tutorial in biostatistics: "
+        "competing risks and multi-state models. Stat. Med. 26, 2389-2430.",
+        "10.1002/sim.2712",
+        "@article{putter2007,\n"
+        "  author = {Putter, H. and Fiocco, M. and Geskus, R. B.},\n"
+        "  title = {Tutorial in Biostatistics: Competing Risks and Multi-State Models},\n"
+        "  journal = {Statistics in Medicine},\n"
+        "  volume = {26},\n"
+        "  number = {11},\n"
+        "  pages = {2389--2430},\n"
+        "  year = {2007},\n"
+        "  doi = {10.1002/sim.2712}\n"
+        "}",
+    ),
+    Reference(
         "harris2020",
         "NumPy, used throughout",
         "Harris, C. R. et al. (2020). Array programming with NumPy. Nature 585, 357-362.",

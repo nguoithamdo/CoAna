@@ -33,9 +33,6 @@ from oligomer_analysis.timeline import (  # noqa: E402
     build_timeline_payload,
 )
 
-# The cache shipped with the repository, so a bare invocation works on a fresh
-# clone. Any other cache can be passed with --cache.
-DEFAULT_CACHE = os.path.join(ROOT, "notebooks", "cache_md1_1956frames_cut6.5_atomblocks.npz")
 
 
 def export(cache_path, out_path, frame_lo=None, frame_hi=None, *,
@@ -55,7 +52,7 @@ def export(cache_path, out_path, frame_lo=None, frame_hi=None, *,
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--cache", default=DEFAULT_CACHE)
+    ap.add_argument("--cache", required=True)
     ap.add_argument("--out", default=os.path.join(HERE, "out", "lineage_timeline.json"))
     ap.add_argument("--frame-lo", type=int, default=None)
     ap.add_argument("--frame-hi", type=int, default=None)
