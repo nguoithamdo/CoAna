@@ -1513,7 +1513,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="oligomer lifetimes, competing ends, per-size rates, time to the target",
         description="Censoring-aware lifetimes of the segments of the lineage graph: "
         "Kaplan-Meier survival (Greenwood SE, log-log band), Nelson-Aalen cumulative "
-        "hazard and the cumulative incidence of each way of ending (merge, split, "
+        "hazard and the cumulative incidence of each way of ending (merge, split, split-merge, "
         "dissolution, rearrangement; Aalen-Johansen). Segments still present in the "
         "last frame are right-censored; those present in the first frame have an "
         "unknown start and are left out unless --include-left-censored. Optional: "

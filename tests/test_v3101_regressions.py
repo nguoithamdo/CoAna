@@ -162,6 +162,13 @@ def test_lineage_floor_applies_to_features_survival_and_compare_roots(tmp_path, 
     assert main(["compare-roots", str(path), "--lineage-min-duration", "2"]) == 0
     out = capsys.readouterr().out
     assert "roots                  0" in out
+    # the survival export really uses the filtered result
+    with_floor, without = tmp_path / "r1.csv", tmp_path / "r0.csv"
+    assert main(["survival", str(path), "--rates", str(without)]) == 0
+    assert main(["survival", str(path), "--rates", str(with_floor), "--lineage-min-duration", "2"]) == 0
+    capsys.readouterr()
+    assert pd.read_csv(without)["intervals"].sum() > 0
+    assert len(pd.read_csv(with_floor)) == 0 or pd.read_csv(with_floor)["intervals"].sum() == 0
 
 
 def test_min_seg_duration_also_filters_the_timeseries(tmp_path):
@@ -482,3 +489,62 @@ def test_median_of_a_sliced_table_uses_its_survival_column():
     km = kaplan_meier([1, 2, 3, 4], [True, True, True, True])
     part = km[km["time"] >= 2].reset_index(drop=True)
     assert survival_summary(part)["median"] == survival_summary(km)["median"] == 2
+
+
+# ---------------------------------------------------------------- fifth review round
+
+def test_logrank_df_counts_disconnected_pairs_without_roundoff():
+    # A,B share event time 1; C,D share event time 3; the pairs never meet
+    t, o, g, e = [], [], [], []
+    def add(grp, n, n_ev, ent, ex):
+        for i in range(n):
+            t.append(ex); o.append(i < n_ev); g.append(grp); e.append(ent)
+    add("A", 1000, 144, 0.0, 1.0); add("B", 1, 1, 0.0, 1.0)
+    add("C", 1000, 145, 2.0, 3.0); add("D", 1, 0, 2.0, 3.0)
+    r = logrank_test(np.array(t), np.array(o), np.array(g), entry=np.array(e))
+    assert r["df"] == 2
+    assert abs(r["chi2"] - 6.073) < 0.01 and abs(r["p_value"] - 0.0480) < 0.001
+
+
+def test_logrank_components_match_scipy_two_groups():
+    from scipy.stats import CensoredData, logrank
+
+    rng = np.random.default_rng(3)
+    a, b = rng.exponential(5, 30).round(), rng.exponential(8, 25).round()
+    ca, cb = rng.random(30) < 0.25, rng.random(25) < 0.25
+    ours = logrank_test(np.r_[a, b], np.r_[~ca, ~cb], ["a"] * 30 + ["b"] * 25)
+    ref = logrank(CensoredData(uncensored=a[~ca], right=a[ca]), CensoredData(uncensored=b[~cb], right=b[cb]))
+    assert ours["df"] == 1 and abs(ours["chi2"] - ref.statistic ** 2) < 1e-9
+
+
+def test_exact_median_on_a_long_whole_curve():
+    n = 420_000
+    km = kaplan_meier(np.arange(1, n + 1), np.ones(n, dtype=bool))
+    assert survival_summary(km)["median"] == n // 2
+
+
+def test_a_slice_close_to_its_own_first_factor_keeps_its_floats():
+    N = 2 ** 40
+    km = pd.DataFrame(dict(time=[1.0, 2.0], at_risk=[N, 2 * N - 2], events=[1, N - 2],
+                           survival=[(N - 1) / N, 0.5], ci_lower=[0.9, 0.4], ci_upper=[1.0, 0.6]))
+    part = km.iloc[1:].reset_index(drop=True)
+    assert survival_summary(part)["median"] == 2
+
+
+def test_alpha_below_the_double_range_is_rejected():
+    with pytest.raises(ValueError, match="alpha"):
+        kaplan_meier([1, 2], [True, False], alpha=5e-324)
+    km = kaplan_meier([1] * 50 + [2] * 50, [True] * 50 + [False] * 50, alpha=1e-300)
+    assert km.loc[km["time"] == 1, "ci_upper"].iloc[0] < 1.0
+
+
+def test_old_feature_tables_warn_about_pooling():
+    from oligomer_analysis.predictors import compute_lineage_features
+
+    old = pd.DataFrame(dict(lineage_id=["L", "L"], duration=[2, 1], max_size=[2, 2], mean_size=[2.0, 2.0],
+                            growth_rate=[0.0, 0.0], mean_contact_density=[1.0, 1.0], mean_degree=[1.0, 1.0],
+                            mean_weighted_contacts=[1.0, 1.0], mean_rg=[1.0, 3.0], contact_persistence=[1.0, 1.0],
+                            exchange_fraction=[0.0, 0.0], mean_smallworld_S=[np.nan, np.nan],
+                            n_smallworld_snapshots=[0, 0]))
+    with pytest.warns(UserWarning, match="n_rg_frames"):
+        compute_lineage_features(old)

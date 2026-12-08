@@ -1367,10 +1367,10 @@ first frame as their start and so underestimates their lifetimes.
 | `at_risk`, `events`, `censored` | segments still present just before that time, ends at it, censorings at it |
 | `survival`, `se`, `ci_lower`, `ci_upper` | Kaplan–Meier probability of lasting beyond that time, Greenwood standard error, log-log confidence band (level 1 − `--alpha`, default 95 %) |
 | `cumulative_hazard`, `cumulative_hazard_se` | Nelson–Aalen estimate |
-| `cif_merge`, `cif_split`, `cif_death`, `cif_rearrangement` | Aalen–Johansen cumulative incidence: the probability of having ended *by that route* by that time |
+| `cif_merge`, `cif_split`, `cif_split_merge`, `cif_death`, `cif_rearrangement` | Aalen–Johansen cumulative incidence: the probability of having ended *by that route* by that time |
 | `events_<end>`, `cumhaz_<end>` | ends by that route and its cause-specific cumulative hazard |
 
-At every time `survival` plus the four incidences equals 1. In the designed
+At every time `survival` plus the five incidences equals 1. In the designed
 system the two trimers merge after 1 ns (survival 0.5), the dimer dissolves
 after 2 ns (0.25) and the hexamer is censored at 4 ns, so the incidence of
 merging ends at 0.5 and that of dissolution at 0.25.

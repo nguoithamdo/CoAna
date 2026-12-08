@@ -26,20 +26,22 @@ and of the root routes is unchanged.
   `coana lineage`.
 - **Log-rank degrees of freedom.** A group never at risk together with another
   group at an event time still added a degree of freedom, which inflated the
-  p-value; such groups are now left out of the statistic and of the degrees of
-  freedom, and the rank of the rest is decided at machine precision. Checked
-  against `scipy.stats.logrank` for two groups.
+  p-value. The degrees of freedom are now counted from the structure of the
+  data: groups at risk together at an event time are linked, and each set of
+  linked groups adds its size minus one, so roundoff can neither add nor remove
+  a degree of freedom. Checked against `scipy.stats.logrank` for two groups.
 - **Delayed entry.** An event at or before its own entry time (impossible under
   the at-risk rule entry < t) gave negative survival; it now raises an error.
   The time-0 row of `kaplan_meier` counts the subjects under observation at 0.
 - **Median on an exact half.** A survival product equal to 1/2 but rounded just
   above it skipped the median to the next event time; values within 1e-9 of
-  1/2 are now decided on the exact product of (n - d)/n. Where the survival
+  1/2 are now decided on the exact product of (n - d)/n, for whole curves only
+  (a table sliced after an event keeps its floating-point survival). Where the survival
   reaches 0 the upper confidence band is undefined; it no longer counts as
   crossing 0.5, so the upper limit of the median is NaN instead of that time.
 - **Input checks.** Non-finite entry or exit times and an exit before entry in
   `logrank_test`, a missing group label (whose events were dropped), NaN of any
-  float type as a cause, `alpha` outside (0, 1) and a non-positive or infinite
+  float type as a cause, `alpha` outside [1e-300, 1) and a non-positive or infinite
   `dt` now raise an error on every path, empty results included; a NumPy NaN
   cause is censoring, as documented. Confidence limits use upper-tail
   quantiles, so a very small `alpha` no longer gives infinite or unit limits.
@@ -73,7 +75,10 @@ and of the root routes is unchanged.
   per-lineage means of per-frame quantities pool segment-frames (each segment
   weighted by its duration; Rg by its frames with a finite Rg, new column
   `n_rg_frames`, which is also the sample of the segment's `mean_rg`) instead
-  of averaging segment means. With
+  of averaging segment means. A segment table saved by an earlier version, which
+  lacks `n_rg_frames`, gives a warning, because its pooling cannot be exact.
+- **`split_merge` in the guide and help text** of `coana survival`: the
+  survival plus all five incidences sum to 1. With
   `--lineage-min-duration`, features are computed before the filter, so a kept
   segment's small-world null graphs use the same random seeds as without it.
 

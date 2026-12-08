@@ -28,7 +28,7 @@ durations and are not tied to CoAna objects.
 """
 from __future__ import annotations
 
-from typing import Dict, Iterable, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -51,8 +51,9 @@ def _is_censor_mark(c) -> bool:
 
 
 def _check_alpha(alpha) -> None:
-    if not (0.0 < float(alpha) < 1.0):
-        raise ValueError(f"alpha must lie strictly between 0 and 1 (got {alpha})")
+    # below 1e-300, alpha / 2 is no longer a normal double and the quantiles lose it
+    if not (1e-300 <= float(alpha) < 1.0):
+        raise ValueError(f"alpha must lie in [1e-300, 1) (got {alpha})")
 
 
 def _check_dt(dt) -> None:
@@ -256,21 +257,38 @@ def logrank_test(time: Sequence[float], observed: Sequence[bool], group: Sequenc
             frac_b = np.where(ok, N[b] / np.where(ok, n_tot, 1), 0.0)
             frac_a = np.where(ok, N[a] / np.where(ok, n_tot, 1), 0.0)
             V[a, b] = np.sum(w * frac_a * ((1.0 if a == b else 0.0) - frac_b))
-    # A group carries information only if its variance term is positive (it was at
-    # risk, together with another group, at some event time).  Groups without it
-    # add no degree of freedom; among the others one is the reference, as in the
-    # classical k - 1 statistic.  The rank of the reduced matrix is decided at
-    # machine precision, so contrasts on very different scales are all kept.
-    active = np.flatnonzero(np.diag(V) > 0)
+    # Groups are linked when both are at risk at an informative event time (one
+    # with 0 < d < n and n > 1).  The covariance is block-diagonal over the
+    # connected components of these links, and within a component its null space
+    # is the constant vector, so a component of m groups adds exactly m - 1
+    # degrees of freedom.  The rank is decided from this structure, not from
+    # floating-point singular values, and each block is solved with one
+    # reference group dropped.
+    parent = list(range(k))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for j in np.flatnonzero(w > 0):
+        present = np.flatnonzero(N[:, j] > 0)
+        for x in present[1:]:
+            ra, rb = find(int(present[0])), find(int(x))
+            if ra != rb:
+                parent[rb] = ra
+    comps: Dict[int, List[int]] = {}
+    for x in range(k):
+        comps.setdefault(find(x), []).append(x)
     rank, stat = 0, 0.0
-    if len(active) >= 2:
-        idx = active[:-1]
-        U, sv, _ = np.linalg.svd(V[np.ix_(idx, idx)])
-        keep = sv > sv.max() * len(sv) * np.finfo(float).eps
-        rank = int(keep.sum())
-        if rank:
-            proj = U[:, keep].T @ O_E[idx]
-            stat = float(np.sum(proj ** 2 / sv[keep]))
+    for members in comps.values():
+        if len(members) < 2:
+            continue
+        idx = np.array(members[:-1])
+        block = V[np.ix_(idx, idx)]
+        rank += len(idx)
+        stat += float(O_E[idx] @ np.linalg.solve(block, O_E[idx]))
     p = float(chi2_dist.sf(stat, rank)) if rank else float("nan")
     return dict(chi2=stat, df=rank, p_value=p,
                 groups=[str(x) for x in levels],
@@ -308,12 +326,18 @@ def survival_summary(km: pd.DataFrame, *, tau: Optional[float] = None) -> Dict[s
         from fractions import Fraction
 
         n_r, d_r = km["at_risk"].to_numpy(), km["events"].to_numpy()
+        # The exact product applies only to a whole curve, one whose first row
+        # equals its own factor (n - d) / n, i.e. nothing before it changed S.  A
+        # slice that starts after an event fails this and keeps its floats.
+        f0 = (Fraction(int(n_r[0] - d_r[0]), int(n_r[0]))
+              if n_r[0] > 0 and d_r[0] > 0 else Fraction(1))
+        whole = abs(s[0] - float(f0)) <= 4 * np.finfo(float).eps * max(float(f0), 1e-300)
         near_set, prod, exact = set(int(i) for i in near), Fraction(1), {}
-        for i in range(int(near.max()) + 1):
+        for i in range(int(near.max()) + 1) if whole else ():
             if n_r[i] > 0 and d_r[i] > 0:
                 prod *= Fraction(int(n_r[i] - d_r[i]), int(n_r[i]))
-            if abs(float(prod) - s[i]) > 1e-12:
-                exact = {}  # the table does not start at S = 1 (e.g. a slice): keep the floats
+            if abs(float(prod) - s[i]) > 1e-6:
+                exact = {}  # at_risk and events do not describe this survival column
                 break
             if i in near_set:
                 exact[i] = prod <= Fraction(1, 2)
