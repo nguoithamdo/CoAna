@@ -421,3 +421,9 @@ def test_empty_species_tables_keep_species_columns():
     res = build_lineages_from_cache(cache_from_cmaps(_cmaps([[], []], 2)), inter_thresh=1, species_map=smap)
     cols = set(directed_fates(res).columns)
     assert {"n_A_at_birth", "n_B_at_birth", "is_hetero_at_birth"} <= cols
+
+
+def test_median_of_a_sliced_table_uses_its_survival_column():
+    km = kaplan_meier([1, 2, 3, 4], [True, True, True, True])
+    part = km[km["time"] >= 2].reset_index(drop=True)
+    assert survival_summary(part)["median"] == survival_summary(km)["median"] == 2

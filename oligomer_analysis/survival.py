@@ -308,12 +308,17 @@ def survival_summary(km: pd.DataFrame, *, tau: Optional[float] = None) -> Dict[s
         from fractions import Fraction
 
         n_r, d_r = km["at_risk"].to_numpy(), km["events"].to_numpy()
-        near_set, prod = set(int(i) for i in near), Fraction(1)
+        near_set, prod, exact = set(int(i) for i in near), Fraction(1), {}
         for i in range(int(near.max()) + 1):
             if n_r[i] > 0 and d_r[i] > 0:
                 prod *= Fraction(int(n_r[i] - d_r[i]), int(n_r[i]))
+            if abs(float(prod) - s[i]) > 1e-12:
+                exact = {}  # the table does not start at S = 1 (e.g. a slice): keep the floats
+                break
             if i in near_set:
-                cross[i] = prod <= Fraction(1, 2)
+                exact[i] = prod <= Fraction(1, 2)
+        for i, v in exact.items():
+            cross[i] = v
     return dict(median=first(cross),
                 median_ci_lower=first(np.nan_to_num(lo_band, nan=0.0) <= 0.5),
                 median_ci_upper=first(np.nan_to_num(hi_band, nan=1.0) <= 0.5),
