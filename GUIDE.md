@@ -93,7 +93,7 @@ pip install coana        # from PyPI; installs the `coana` command
 pip install .            # or from the package directory
 coana version            # -> coana 3.10.1 (CoAnaPure engine 1.3)
 coana citations          # what to cite for the version you installed
-python -m pytest tests -q   # optional self-check from a checkout: 328 passed, 1 skipped
+python -m pytest tests -q   # optional self-check from a checkout: 375 passed, 1 skipped
 ```
 
 The import name is `coana`; `oligomer_analysis`, used throughout this guide,
