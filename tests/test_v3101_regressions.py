@@ -396,19 +396,74 @@ def test_small_alpha_keeps_finite_limits():
     assert km.loc[km["time"] == 1, "ci_upper"].iloc[0] < 1.0
 
 
+class _NoEventLabel:
+    """A segment seen through a wrapper that has no event_start attribute."""
+
+    def __init__(self, seg):
+        object.__setattr__(self, "_seg", seg)
+
+    def __getattr__(self, name):
+        if name == "event_start":
+            raise AttributeError(name)
+        return getattr(self._seg, name)
+
+
 def test_bare_segments_without_event_labels_are_not_mergers():
     frames = [[], [(0, 1), (2, 3, 4, 5)], [(0, 1, 2, 3, 6, 7)], [(0, 1, 2, 3, 6, 7)]]
     res = build_lineages_from_cache(cache_from_cmaps(_cmaps(frames, 8)), inter_thresh=1,
                                     target_config=TargetStateConfig(min_size=4, min_duration=2))
     import copy
 
-    bare = []
-    for s in res.segments:
-        b = copy.copy(s)
-        object.__setattr__(b, "event_start", "") if hasattr(b, "event_start") else None
-        bare.append(b)
-    r = root_target_routes(bare, TargetStateConfig(min_size=4, min_duration=2))
-    assert not r["merged_on_route_to_target"].fillna(False).astype(bool).any()
+    cfg = TargetStateConfig(min_size=4, min_duration=2)
+    for strip in ("blank", "absent"):
+        bare = []
+        for s in res.segments:
+            b = copy.copy(s)
+            if strip == "blank":
+                object.__setattr__(b, "event_start", "")
+            else:
+                b = _NoEventLabel(s)
+                assert not hasattr(b, "event_start")
+            bare.append(b)
+        r = root_target_routes(bare, cfg).set_index("root_id")
+        dimer = next(x.segment_id for x in res.segments if x.sizes and x.sizes[0] == 2)
+        assert bool(r.at[dimer, "reaches_target"]) and bool(r.at[dimer, "merged_with_outside_large"])
+        assert not bool(r.at[dimer, "merged_on_route_to_target"])
+
+
+def test_a_true_merge_on_the_route_is_flagged(tmp_path, capsys):
+    # dimer {0,1} and an outside tetramer {2..5} fuse into one hexamer: a merge
+    frames = [[], [(0, 1), (2, 3, 4, 5)], [(0, 1, 2, 3, 4, 5)], [(0, 1, 2, 3, 4, 5)]]
+    res = build_lineages_from_cache(cache_from_cmaps(_cmaps(frames, 6)), inter_thresh=1,
+                                    target_config=TargetStateConfig(min_size=4, min_duration=2))
+    hexamer = next(s for s in res.segments if s.sizes and s.sizes[0] == 6)
+    assert hexamer.event_start == "merge"
+    r = root_target_routes(res).set_index("root_id")
+    dimer = next(x.segment_id for x in res.segments if x.sizes and x.sizes[0] == 2)
+    assert bool(r.at[dimer, "merged_on_route_to_target"])
+    path = _save(tmp_path, "merge.npz", frames, 6)
+    assert main(["features", str(path), "--routes", str(tmp_path / "r.csv"),
+                 "--min-size", "4", "--min-duration", "2"]) == 0
+    assert "1 through a merger" in capsys.readouterr().out
+
+
+def test_segment_rg_uses_only_finite_frames(monkeypatch):
+    import oligomer_analysis.predictors as pred
+
+    frames = [[], [(0, 1)], [(0, 1)], [(0, 1)]]
+    cache = cache_from_cmaps(_cmaps(frames, 2))
+    res = build_lineages_from_cache(cache, inter_thresh=1)
+    real = pred.compactness_timeseries
+
+    def fake(cache, pathway, inter_thresh, mode="weighted"):
+        if mode == "rg":
+            return np.array([2.0, np.inf, np.nan])
+        return real(cache, pathway, inter_thresh, mode=mode)
+
+    monkeypatch.setattr(pred, "compactness_timeseries", fake)
+    seg = pred.compute_segment_features(cache, res, inter_thresh=1)
+    assert seg["mean_rg"].iloc[0] == 2.0 and seg["n_rg_frames"].iloc[0] == 1
+    assert pred.compute_lineage_features(seg)["mean_rg"].iloc[0] == 2.0
 
 
 def test_empty_species_tables_keep_species_columns():
