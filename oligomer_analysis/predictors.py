@@ -312,11 +312,20 @@ def compute_lineage_features(segment_features: pd.DataFrame) -> pd.DataFrame:
         ok = np.isfinite(x) & (w > 0)
         return float(np.sum(x[ok] * w[ok]) / np.sum(w[ok])) if ok.any() else np.nan
 
-    if "n_rg_frames" not in segment_features.columns:
+    # rows from a table made before 3.10.1 have no n_rg_frames (or NaN after a
+    # concatenation with a current table): weight them by duration and warn
+    has_old_rows = ("n_rg_frames" not in segment_features.columns
+                    or bool(segment_features["n_rg_frames"].isna().any()))
+    if has_old_rows:
+        segment_features = segment_features.copy()
+        if "n_rg_frames" not in segment_features.columns:
+            segment_features["n_rg_frames"] = np.nan
+        old = segment_features["n_rg_frames"].isna()
+        segment_features.loc[old, "n_rg_frames"] = segment_features.loc[old, "duration"]
         import warnings
 
         warnings.warn(
-            "segment table without n_rg_frames (made before coana 3.10.1): Rg is pooled "
+            "segment rows without n_rg_frames (made before coana 3.10.1): their Rg is pooled "
             "by segment duration and small-world S by n_smallworld_snapshots, which there "
             "may count undefined scores; segments with missing frames are then misweighted. "
             "Recompute the table with compute_segment_features for exact pooling.",
@@ -333,7 +342,7 @@ def compute_lineage_features(segment_features: pd.DataFrame) -> pd.DataFrame:
             "mean_contact_density": pooled(sub, "mean_contact_density", "duration"),
             "mean_degree": pooled(sub, "mean_degree", "duration"),
             "mean_weighted_contacts": pooled(sub, "mean_weighted_contacts", "duration"),
-            "mean_rg": pooled(sub, "mean_rg", "n_rg_frames" if "n_rg_frames" in sub else "duration"),
+            "mean_rg": pooled(sub, "mean_rg", "n_rg_frames"),
             "mean_contact_persistence": sub["contact_persistence"].mean(),
             "mean_exchange_fraction": sub["exchange_fraction"].mean(),
             "mean_smallworld_S": pooled(sub, "mean_smallworld_S", "n_smallworld_snapshots"),

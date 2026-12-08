@@ -1336,7 +1336,7 @@ coana survival cache.npz --dt 0.5 --time-unit ns \
 
 ```
 built   : 2 lineages, 4 segments; 0 present in the first frame (left out of lifetimes), 1 still present at the end (censored)
-lifetime [all]: n 4 (merge 2, split 0, death 1, rearrangement 0, censored 1); median 1 ns [1, nan], restricted mean 2 ns up to 4
+lifetime [all]: n 4 (merge 2, split 0, split_merge 0, death 1, rearrangement 0, censored 1); median 1 ns [1, nan], restricted mean 2 ns up to 4
 target  : 3 roots; 2 reach it, 1 dissolve, 0 censored; by 2 ns: P(target) 0.667, P(dissolved) 0.333
 ```
 
@@ -1347,7 +1347,7 @@ ends at every split or merge. `--lifetimes` writes one row per segment:
 
 | Column | Meaning |
 |---|---|
-| `start_event`, `end_event` | how it began (`birth`, `merge`, `split`, …) and ended: `merge`, `split`, `death` (dissolved below the cluster size), `rearrangement`, or `terminal` (still present in the last frame) |
+| `start_event`, `end_event` | how it began (`birth`, `merge`, `split`, …) and ended: `merge`, `split`, `split_merge` (a many-to-many exchange), `death` (dissolved below the cluster size), `rearrangement`, or `terminal` (still present in the last frame) |
 | `duration`, `time` | frames in which it exists; its lifetime in time units |
 | `observed`, `right_censored` | the end was seen; or the segment was still present at the end |
 | `left_censored` | present in the first frame: the start is unknown |

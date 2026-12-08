@@ -169,6 +169,11 @@ def test_lineage_floor_applies_to_features_survival_and_compare_roots(tmp_path, 
     capsys.readouterr()
     assert pd.read_csv(without)["intervals"].sum() > 0
     assert len(pd.read_csv(with_floor)) == 0 or pd.read_csv(with_floor)["intervals"].sum() == 0
+    km1, km0 = tmp_path / "k1.csv", tmp_path / "k0.csv"
+    assert main(["survival", str(path), "-o", str(km0)]) == 0
+    assert main(["survival", str(path), "-o", str(km1), "--lineage-min-duration", "2"]) == 0
+    capsys.readouterr()
+    assert len(pd.read_csv(km0)) > 0 and len(pd.read_csv(km1)) == 0
 
 
 def test_min_seg_duration_also_filters_the_timeseries(tmp_path):
@@ -507,7 +512,10 @@ def test_logrank_df_counts_disconnected_pairs_without_roundoff():
 
 
 def test_logrank_components_match_scipy_two_groups():
-    from scipy.stats import CensoredData, logrank
+    stats = pytest.importorskip("scipy.stats")
+    if not hasattr(stats, "logrank"):
+        pytest.skip("scipy.stats.logrank needs SciPy >= 1.12")
+    CensoredData, logrank = stats.CensoredData, stats.logrank
 
     rng = np.random.default_rng(3)
     a, b = rng.exponential(5, 30).round(), rng.exponential(8, 25).round()
@@ -548,3 +556,53 @@ def test_old_feature_tables_warn_about_pooling():
                             n_smallworld_snapshots=[0, 0]))
     with pytest.warns(UserWarning, match="n_rg_frames"):
         compute_lineage_features(old)
+
+
+# ---------------------------------------------------------------- sixth review round
+
+def test_logrank_does_not_depend_on_group_order():
+    n = 1_000_000
+    t = np.r_[np.ones(2 * n), np.full(n, 3.0), [3.0]]
+    o = np.r_[np.tile(np.r_[np.ones(n // 2, bool), np.zeros(n // 2, bool)], 2), np.zeros(n, bool), [True]]
+    g = np.r_[np.full(n, "A"), np.full(n, "B"), np.full(n, "B"), ["C"]].astype(object)
+    e = np.r_[np.zeros(2 * n), np.full(n, 2.0), [2.0]]
+    r1 = logrank_test(t, o, g, entry=e)
+    r2 = logrank_test(t[::-1], o[::-1], g[::-1], entry=e[::-1])
+    assert r1["df"] == r2["df"] == 2
+    assert abs(r1["chi2"] - r2["chi2"]) <= 1e-9 * r1["chi2"]
+    assert abs(r1["chi2"] - 1e6) <= 1e-6 * 1e6
+
+
+def test_a_table_missing_an_event_row_keeps_its_floats():
+    n = 524_288
+    t = np.r_[[1.0], np.full(262_143, 2.0), np.full(n - 262_144, 3.0)]
+    o = np.r_[[True], np.ones(262_143, bool), np.zeros(n - 262_144, bool)]
+    km = kaplan_meier(t, o)
+    gap = km[km["time"] != 1].reset_index(drop=True)
+    assert survival_summary(km)["median"] == 2 and survival_summary(gap)["median"] == 2
+
+
+def test_numpy_scalar_alpha_is_used_as_a_float():
+    t, o = [1] * 50 + [2] * 50, [True] * 50 + [False] * 50
+    a16 = kaplan_meier(t, o, alpha=np.float16(2 ** -24))
+    af = kaplan_meier(t, o, alpha=float(np.float16(2 ** -24)))
+    assert np.allclose(a16["ci_lower"], af["ci_lower"]) and a16.loc[1, "ci_lower"] > 0
+
+
+def test_cli_rejects_alpha_below_the_floor(tmp_path):
+    path = _save(tmp_path, "d.npz", [[], [(0, 1)], []], 2)
+    assert main(["survival", str(path), "--alpha", "1e-301"]) == 2
+
+
+def test_mixed_old_and_new_rows_pool_rg_by_their_frames():
+    from oligomer_analysis.predictors import compute_lineage_features
+
+    base = dict(lineage_id="L", duration=1, max_size=2, mean_size=2.0, growth_rate=0.0,
+                mean_contact_density=1.0, mean_degree=1.0, mean_weighted_contacts=1.0,
+                contact_persistence=1.0, exchange_fraction=0.0, mean_smallworld_S=np.nan,
+                n_smallworld_snapshots=0)
+    old = pd.DataFrame([dict(base, mean_rg=1.0)])
+    new = pd.DataFrame([dict(base, mean_rg=3.0, n_rg_frames=1)])
+    with pytest.warns(UserWarning, match="n_rg_frames"):
+        out = compute_lineage_features(pd.concat([old, new], ignore_index=True))
+    assert out["mean_rg"].iloc[0] == 2.0

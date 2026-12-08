@@ -842,8 +842,8 @@ def _cmd_survival(args) -> int:
     from .survival import (END_CAUSES, lifetime_survival, segment_lifetimes, size_event_rates,
                            target_incidence, time_to_target)
 
-    if not (np.isfinite(args.dt) and args.dt > 0) or not (0 < args.alpha < 1):
-        print("error: --dt must be positive and --alpha between 0 and 1", file=sys.stderr)
+    if not (np.isfinite(args.dt) and args.dt > 0) or not (1e-300 <= args.alpha < 1):
+        print("error: --dt must be positive and finite, and --alpha in [1e-300, 1)", file=sys.stderr)
         return 2
     cache = load_cache(args.cache)
     smap = None

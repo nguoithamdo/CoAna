@@ -29,7 +29,11 @@ and of the root routes is unchanged.
   p-value. The degrees of freedom are now counted from the structure of the
   data: groups at risk together at an event time are linked, and each set of
   linked groups adds its size minus one, so roundoff can neither add nor remove
-  a degree of freedom. Checked against `scipy.stats.logrank` for two groups.
+  a degree of freedom. In each set the group with the largest variance is the
+  reference, so weak contrasts keep their precision and the result does not
+  depend on the order of the groups; a contrast too weak for double precision
+  gives NaN with a warning. Checked against `scipy.stats.logrank` (two groups)
+  and against exact rational arithmetic (up to five groups, delayed entry).
 - **Delayed entry.** An event at or before its own entry time (impossible under
   the at-risk rule entry < t) gave negative survival; it now raises an error.
   The time-0 row of `kaplan_meier` counts the subjects under observation at 0.
@@ -76,9 +80,11 @@ and of the root routes is unchanged.
   weighted by its duration; Rg by its frames with a finite Rg, new column
   `n_rg_frames`, which is also the sample of the segment's `mean_rg`) instead
   of averaging segment means. A segment table saved by an earlier version, which
-  lacks `n_rg_frames`, gives a warning, because its pooling cannot be exact.
+  lacks `n_rg_frames` (alone or concatenated with a current one), gives a
+  warning, and its rows are weighted by duration.
 - **`split_merge` in the guide and help text** of `coana survival`: the
-  survival plus all five incidences sum to 1. With
+  survival plus all five incidences sum to 1; `split_merge` also in the
+  lifetime table's `end_event` list. With
   `--lineage-min-duration`, features are computed before the filter, so a kept
   segment's small-world null graphs use the same random seeds as without it.
 

@@ -100,7 +100,7 @@ def _risk_table(time, event, entry=None):
 def _km_from_counts(n, d_all, alpha):
     from scipy.stats import norm
 
-    z = float(norm.isf(alpha / 2))  # isf keeps precision for very small alpha
+    z = float(norm.isf(float(alpha) / 2))  # isf keeps precision for very small alpha
     with np.errstate(divide="ignore", invalid="ignore"):
         frac = np.where(n > 0, d_all / np.maximum(n, 1), 0.0)
         surv = np.cumprod(1.0 - frac)
@@ -201,10 +201,13 @@ def logrank_test(time: Sequence[float], observed: Sequence[bool], group: Sequenc
     """Log-rank test that two or more groups share one survival function.
 
     Returns ``chi2``, ``df``, ``p_value`` and, per group, observed and expected
-    events (``observed``, ``expected``).  ``df`` is k - 1 for the k groups that
-    carry information: a group never at risk together with another group at an
-    event time adds no degree of freedom (with no information at all ``df`` is
-    0 and the p-value NaN).  Subjects are
+    events (``observed``, ``expected``).  Groups are linked when both are at
+    risk at an event time that carries information (0 < d < n, n > 1); a set
+    of m linked groups adds m - 1 degrees of freedom, so ``df`` is k - 1 for k
+    groups that all meet, less when some never do (with no information at all
+    ``df`` is 0 and the p-value NaN).  If a contrast is too weak to resolve in
+    double precision, ``chi2`` and the p-value are NaN and a warning is given.
+    Subjects are
     assumed independent; for segments of one lineage graph that is an
     approximation.
     """
@@ -252,11 +255,13 @@ def logrank_test(time: Sequence[float], observed: Sequence[bool], group: Sequenc
     O_E = (D - E).sum(1)
     V = np.zeros((k, k))
     w = np.where(n_tot > 1, d_tot * (n_tot - d_tot) / np.where(n_tot > 1, n_tot - 1, 1), 0.0)
+    safe_n = np.where(ok, n_tot, 1)
+    frac = np.where(ok, N / safe_n, 0.0)
     for a in range(k):
-        for b in range(k):
-            frac_b = np.where(ok, N[b] / np.where(ok, n_tot, 1), 0.0)
-            frac_a = np.where(ok, N[a] / np.where(ok, n_tot, 1), 0.0)
-            V[a, b] = np.sum(w * frac_a * ((1.0 if a == b else 0.0) - frac_b))
+        # 1 - p_a from integer counts, without cancellation
+        V[a, a] = np.sum(w * frac[a] * np.where(ok, (n_tot - N[a]) / safe_n, 0.0))
+        for b in range(a + 1, k):
+            V[a, b] = V[b, a] = -np.sum(w * frac[a] * frac[b])
     # Groups are linked when both are at risk at an informative event time (one
     # with 0 < d < n and n > 1).  The covariance is block-diagonal over the
     # connected components of these links, and within a component its null space
@@ -283,13 +288,29 @@ def logrank_test(time: Sequence[float], observed: Sequence[bool], group: Sequenc
         comps.setdefault(find(x), []).append(x)
     rank, stat = 0, 0.0
     for members in comps.values():
-        if len(members) < 2:
+        m = len(members)
+        if m < 2:
             continue
-        idx = np.array(members[:-1])
+        # Drop the group with the largest variance as the reference (ties by
+        # label): the weaker contrasts then keep their own, directly computed
+        # entries, and the choice does not depend on the order of the input.
+        ref = max(members, key=lambda x: (V[x, x], str(levels[x])))
+        idx = np.array(sorted((x for x in members if x != ref), key=lambda x: str(levels[x])))
         block = V[np.ix_(idx, idx)]
-        rank += len(idx)
-        stat += float(O_E[idx] @ np.linalg.solve(block, O_E[idx]))
-    p = float(chi2_dist.sf(stat, rank)) if rank else float("nan")
+        scale = 1.0 / np.sqrt(np.diag(block))
+        scaled = block * np.outer(scale, scale)
+        lam, vec = np.linalg.eigh((scaled + scaled.T) / 2)
+        rank += m - 1
+        if lam.min() <= m * 8 * np.finfo(float).eps:
+            import warnings
+
+            warnings.warn("log-rank: a contrast between groups is too weak to resolve in "
+                          "double precision; chi2 and p are NaN", RuntimeWarning, stacklevel=2)
+            stat = float("nan")
+            continue
+        proj = vec.T @ (O_E[idx] * scale)
+        stat += float(np.sum(proj ** 2 / lam))
+    p = float(chi2_dist.sf(stat, rank)) if rank and np.isfinite(stat) else float("nan")
     return dict(chi2=stat, df=rank, p_value=p,
                 groups=[str(x) for x in levels],
                 observed=[int(x) for x in D.sum(1)], expected=[float(x) for x in E.sum(1)])
@@ -336,7 +357,7 @@ def survival_summary(km: pd.DataFrame, *, tau: Optional[float] = None) -> Dict[s
         for i in range(int(near.max()) + 1) if whole else ():
             if n_r[i] > 0 and d_r[i] > 0:
                 prod *= Fraction(int(n_r[i] - d_r[i]), int(n_r[i]))
-            if abs(float(prod) - s[i]) > 1e-6:
+            if abs(float(prod) - s[i]) > 8 * (i + 1) * np.finfo(float).eps:
                 exact = {}  # at_risk and events do not describe this survival column
                 break
             if i in near_set:
@@ -529,8 +550,8 @@ def size_event_rates(result, *, dt: float = 1.0, alpha: float = 0.05) -> pd.Data
             row[f"n_{k}"] = cnt
         for k, cnt in [(k, int(c[k])) for k in kinds] + [("any", any_change)]:
             if expo > 0:
-                lo = 0.0 if cnt == 0 else chi2.ppf(alpha / 2, 2 * cnt) / 2 / expo
-                hi = chi2.isf(alpha / 2, 2 * cnt + 2) / 2 / expo
+                lo = 0.0 if cnt == 0 else chi2.ppf(float(alpha) / 2, 2 * cnt) / 2 / expo
+                hi = chi2.isf(float(alpha) / 2, 2 * cnt + 2) / 2 / expo
                 rate = cnt / expo
             else:
                 lo = hi = rate = float("nan")
