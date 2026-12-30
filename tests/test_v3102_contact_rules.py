@@ -89,3 +89,19 @@ def test_mdanalysis_engine_records_its_contact_rule(tmp_path):
     assert cache.meta.get("engine") == "mdanalysis"
     # same residue-centre contact as CoAnaPure on this geometry
     assert int(np.asarray(cache.cmaps[0])[0, 1]) > 0
+
+
+def test_package_prints_only_ascii():
+    """A redirected stdout on Windows uses cp1252, which cannot encode glyphs
+    such as a check mark: 3.10.1's MDAnalysis engine crashed after saving."""
+    import pathlib
+    import re
+    import oligomer_analysis
+
+    root = pathlib.Path(oligomer_analysis.__file__).parent
+    bad = []
+    for p in root.rglob("*.py"):
+        for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if re.search(r"\bprint\(", line) and any(ord(c) > 127 for c in line):
+                bad.append(f"{p.relative_to(root)}:{i}")
+    assert not bad, bad

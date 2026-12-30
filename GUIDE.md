@@ -864,8 +864,9 @@ Frame specs are Python slices — `0:250` means frames 0..249. `coana info`
 shows what a cache actually contains.
 
 **"The old MDAnalysis engine prints garbage / crashes on Windows."**
-That engine prints Unicode glyphs; run it with `PYTHONIOENCODING=utf-8`.
-CoAnaPure and `coana` print plain ASCII.
+Up to 3.10.1 that engine printed a check mark that a Windows console or a
+redirected output file cannot encode; run those versions with
+`PYTHONIOENCODING=utf-8`. From 3.10.2 every engine and `coana` print plain ASCII.
 
 **"Can I trust a resumed / parallel cache?"**
 Yes — checkpoints are configuration-fingerprinted and every execution mode is

@@ -429,7 +429,7 @@ def precompute_cache(cfg: PrecomputeConfig, out_npz: str) -> None:
             f"cannot apply: {', '.join(bad)}. Use precompute_cache_pure (CoAnaPure) for these settings."
         )
     chunks = _chunkify(cfg.frames, cfg.chunk_size)
-    print(f"• Precompute: {len(cfg.frames)} frames, chunk_size={cfg.chunk_size}, n_jobs={cfg.n_jobs}")
+    print(f"- Precompute: {len(cfg.frames)} frames, chunk_size={cfg.chunk_size}, n_jobs={cfg.n_jobs}")
 
     results_nested = Parallel(n_jobs=cfg.n_jobs)(
         delayed(_precompute_chunk)(cfg, chunk) for chunk in chunks
@@ -466,5 +466,5 @@ def precompute_cache(cfg: PrecomputeConfig, out_npz: str) -> None:
     }
 
     save_cache(out_npz, results=results, meta=meta, save_csv_stats=True)
-    print(f"✓ Saved cache: {out_npz}")
-    print(f"✓ Saved stats: {out_npz.replace('.npz', '_contact_stats.csv')}")
+    print(f"Saved cache: {out_npz}")
+    print(f"Saved stats: {out_npz.replace('.npz', '_contact_stats.csv')}")
