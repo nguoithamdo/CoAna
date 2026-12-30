@@ -35,6 +35,7 @@ from ._display import printable
 
 import argparse
 import json
+import math
 import os
 import sys
 from typing import List, Optional
@@ -255,15 +256,19 @@ def _cmd_report(args: argparse.Namespace) -> int:
     from .models import TargetStateConfig
     from .report import generate_html_report
 
-    calibration = None
-    if args.max_size:
-        from .plotting_common import PlotCalibration
+    from .plotting_common import PlotCalibration
 
-        calibration = PlotCalibration(
-            max_oligomer_size=args.max_size,
-            matrix_max_size=args.max_size,
-            node_size_transform="sqrt",
-        )
+    dt = getattr(args, "time_per_frame", None)
+    if dt is not None and (not math.isfinite(dt) or dt <= 0):
+        print("error: --time-per-frame must be positive and finite", file=sys.stderr)
+        return 2
+    calibration = PlotCalibration(
+        max_oligomer_size=args.max_size or None,
+        matrix_max_size=args.max_size or None,
+        node_size_transform="sqrt",
+        time_per_frame=dt,
+        time_unit=getattr(args, "time_unit", "ns"),
+    )
     generate_html_report(
         args.cache,
         args.out,
@@ -1237,6 +1242,11 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="on-pathway contribution threshold (default 0.70)")
     p.add_argument("--max-size", type=int, default=None,
                    help="plot calibration: largest oligomer size axis")
+    p.add_argument("--time-per-frame", type=float, default=None,
+                   help="time between analysed frames; the figures then use a time axis "
+                        "instead of the frame index (the cache does not store it)")
+    p.add_argument("--time-unit", default="ns",
+                   help="unit of --time-per-frame, shown on the axes (default ns)")
     p.add_argument("--max-table-rows", type=int, default=30)
     p.add_argument("-q", "--quiet", action="store_true")
     p.set_defaults(func=_cmd_report)

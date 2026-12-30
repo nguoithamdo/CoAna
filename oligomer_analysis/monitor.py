@@ -19,12 +19,21 @@ from .metrics import (
 )
 from .models import ContactCache, Pathway
 from .plotting_common import (
+    PALETTE,
+    SERIES_COLORS,
     PlotCalibration,
+    apply_frame_xlim,
     calibrate_size_axis,
     calibrate_contact_axis,
+    integer_axis,
     matrix_display_slice,
+    new_figure,
     resolve_plot_calibration,
     scale_node_sizes,
+    series_style,
+    styled,
+    time_axis,
+    time_label,
     display_oligomer_label,
     legend_enabled,
 )
@@ -96,6 +105,66 @@ def _transition_prob_matrix(T: np.ndarray, normalise: Optional[str] = "all") -> 
     return M
 
 
+NORMALISE_LABELS = {
+    None: "Transitions (count)",
+    "row": "P(size at t+1 | size at t)",
+    "all": "Fraction of all transitions",
+}
+
+COMPACTNESS_LABELS = {
+    "density": "Contact density (fraction of pairs)",
+    "degree": "Contact partners per monomer",
+    "weighted": "Residue contacts per monomer pair",
+    "rg": "Radius of gyration (Å)",
+}
+
+
+def _new_or_given_ax(ax, *, width, height, calibration, figsize=None):
+    if ax is not None:
+        return ax.figure, ax
+    return new_figure(width=width, height=height, figsize=figsize, calibration=calibration)
+
+
+def _draw_size_matrix(ax, M_plot, labels, *, normalise, cmap, log_color: bool, calibration, colorbar: bool = True):
+    """Draw a size-transition matrix whose cells are centred on integer sizes."""
+    from matplotlib.colors import LogNorm
+
+    fig = ax.figure
+    if M_plot.size == 0:
+        ax.text(0.5, 0.5, "No size states to show", ha="center", va="center", transform=ax.transAxes)
+        ax.set_axis_off()
+        return None
+    lo, hi = labels[0] - 0.5, labels[-1] + 0.5
+    norm = None
+    data = np.asarray(M_plot, dtype=float)
+    if log_color and np.any(data > 0):
+        positive = data[data > 0]
+        vmin, vmax = float(positive.min()), float(positive.max())
+        if vmax > vmin:
+            norm = LogNorm(vmin=vmin, vmax=vmax)
+            data = np.ma.masked_less_equal(data, 0.0)
+    im = ax.imshow(data, origin="lower", cmap=cmap, norm=norm, extent=(lo, hi, lo, hi),
+                   interpolation="nearest", aspect="equal")
+    cal = resolve_plot_calibration(calibration)
+    from matplotlib.ticker import MaxNLocator, MultipleLocator
+
+    for axis in (ax.xaxis, ax.yaxis):
+        if cal.size_tick_step:
+            axis.set_major_locator(MultipleLocator(cal.size_tick_step))
+        else:
+            axis.set_major_locator(MaxNLocator(nbins=6, integer=True))
+    ax.set_xlim(lo, hi)
+    ax.set_ylim(lo, hi)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(True)
+    if colorbar:
+        cb = fig.colorbar(im, ax=ax, shrink=0.85, pad=0.02)
+        cb.set_label(NORMALISE_LABELS.get(normalise, "Value"))
+        cb.outline.set_linewidth(0.5)
+    return im
+
+
+@styled
 def plot_size_transition_matrix(
     T: np.ndarray,
     normalise: Optional[str] = None,
@@ -103,82 +172,116 @@ def plot_size_transition_matrix(
     *,
     min_size: int = 1,
     calibration: Optional[PlotCalibration | dict] = None,
+    log_color: bool = True,
+    ax=None,
+    show: bool = True,
 ) -> np.ndarray:
-    """Plot a cluster-size transition matrix with calibrated size ticks.
+    """Plot a cluster-size transition matrix (rows: size at t, columns: size at t+1).
+
+    ``normalise`` is None (counts), ``"row"`` (probability of each next size
+    given the current one) or ``"all"`` (fraction of all transitions). With
+    ``log_color`` (default) the colour scale is logarithmic so that rare
+    transitions stay visible next to the dominant diagonal; cells with no
+    transition are left white. Returns the (normalised) matrix.
 
     For oligomers up to size 100, use for example:
     ``PlotCalibration(max_oligomer_size=100, size_tick_step=10,
     matrix_max_size=100)``.
     """
+    if normalise not in NORMALISE_LABELS:
+        raise ValueError("normalise must be None, 'row' or 'all'")
     cal = resolve_plot_calibration(calibration)
     M = _transition_prob_matrix(T, normalise=normalise)
-    plt.figure(figsize=(6, 5))
     M_plot, labels = matrix_display_slice(M, min_size=min_size, calibration=cal)
-    im = plt.imshow(M_plot, origin="lower", cmap=cmap)
-    plt.colorbar(im, shrink=0.8, label="counts" if normalise is None else "probability")
-
-    step = cal.size_tick_step or max(1, len(labels) // 12)
-    tick_idx = [i for i, lab in enumerate(labels) if (lab - labels[0]) % step == 0] if labels else []
-    plt.xticks(tick_idx, [labels[i] for i in tick_idx])
-    plt.yticks(tick_idx, [labels[i] for i in tick_idx])
-
-    plt.xlabel("Size at frame t+1")
-    plt.ylabel("Size at frame t")
-    plt.title("Cluster-size transition matrix")
-    plt.gca().set_aspect("equal")
-    plt.tight_layout()
-    plt.show()
+    fig, ax = _new_or_given_ax(ax, width="single", height=2.7, calibration=cal)
+    _draw_size_matrix(ax, M_plot, labels, normalise=normalise, cmap=cmap, log_color=log_color, calibration=cal)
+    ax.set_xlabel("Size at frame t+1 (monomers)")
+    ax.set_ylabel("Size at frame t (monomers)")
+    if show:
+        plt.show()
     return M
 
 
-def plot_cluster_contacts(pathways: Iterable[Pathway], cache: ContactCache, min_duration: int = 1, *, calibration: Optional[PlotCalibration | dict] = None, label_mode: Optional[str] = None, show_legend: Optional[bool] = None) -> None:
+def _cycled_line_styles(k: int) -> dict:
+    """Colour from the house cycle; after seven series, change the dash pattern."""
+    dashes = ["-", "--", ":", "-."]
+    return {"color": SERIES_COLORS[k % len(SERIES_COLORS)], "linestyle": dashes[(k // len(SERIES_COLORS)) % len(dashes)]}
+
+
+def _series_legend(ax, n_series: int, *, max_entries: int = 14) -> None:
+    if n_series == 0:
+        return
+    if n_series <= max_entries:
+        ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), ncol=1 if n_series <= 7 else 2)
+    else:
+        ax.text(1.01, 1.0, f"{n_series} oligomers\n(legend omitted)", transform=ax.transAxes, va="top", ha="left", fontsize=7)
+
+
+@styled
+def plot_cluster_contacts(pathways: Iterable[Pathway], cache: ContactCache, min_duration: int = 1, *, calibration: Optional[PlotCalibration | dict] = None, label_mode: Optional[str] = None, show_legend: Optional[bool] = None, show: bool = True):
+    """Inter-monomer residue contacts inside each oligomer pathway against time.
+
+    Only pathways lasting at least ``min_duration`` frames are drawn. Returns
+    the figure.
+    """
     cal = resolve_plot_calibration(calibration)
-    plt.figure(figsize=(8, 5))
+    fig, ax = new_figure(width="onehalf", height=2.8, calibration=cal)
     plotted = 0
     for p in pathways:
         if p.duration < min_duration:
             continue
         s = p.start_idx
         e = s + p.duration
-        x = cache.frames[s:e]
+        x, _ = time_axis(cache.frames[s:e], cal)
         y = [intra_cluster_contacts(clu, cache.cmaps[s + t]) for t, clu in enumerate(p.sets)]
-        plt.plot(x, y, marker="o", markersize=cal.marker_size, linewidth=cal.line_width, label=display_oligomer_label(p.label, cal, label_mode))
+        ax.plot(x, y, label=display_oligomer_label(p.label, cal, label_mode), **series_style(len(x), cal), **_cycled_line_styles(plotted))
         plotted += 1
+    ax.set_xlabel(time_label(cal))
+    ax.set_ylabel("Inter-monomer contacts\nwithin the oligomer")
+    apply_frame_xlim(ax, cal)
     if plotted:
-        plt.title("Intra-cluster inter-segment contacts vs time")
-        plt.xlabel("Frame")
-        plt.ylabel("Residue contacts")
+        ax.set_ylim(bottom=0)
         if legend_enabled(cal, show_legend):
-            plt.legend(fontsize=8, bbox_to_anchor=(1.05, 1), loc="upper left")
+            _series_legend(ax, plotted)
     else:
-        plt.text(0.5, 0.5, f"No pathway lasts ≥ {min_duration} frames", ha="center", va="center", transform=plt.gca().transAxes)
-    plt.grid(alpha=0.3)
-    plt.tight_layout()
-    plt.show()
+        ax.text(0.5, 0.5, f"No pathway lasts ≥ {min_duration} frames", ha="center", va="center", transform=ax.transAxes)
+    if show:
+        plt.show()
+    return fig
 
 
-def plot_total_contacts_per_frame(cache: ContactCache) -> None:
-    plt.figure(figsize=(7, 4))
-    plt.plot(cache.frames, cache.ntotal, marker="o")
-    plt.xlabel("Frame")
-    plt.ylabel("Total residue contacts (intra+inter)")
-    plt.title("Total contacts vs frame")
-    plt.grid(alpha=0.3)
-    plt.tight_layout()
-    plt.show()
+@styled
+def plot_total_contacts_per_frame(cache: ContactCache, *, calibration: Optional[PlotCalibration | dict] = None, show: bool = True):
+    """All residue contacts (within and between monomers) in each frame. Returns the figure."""
+    cal = resolve_plot_calibration(calibration)
+    fig, ax = new_figure(width="single", height=2.2, calibration=cal)
+    x, xlabel = time_axis(cache.frames, cal)
+    ax.plot(x, cache.ntotal, color=PALETTE["blue"], **series_style(len(x), cal))
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel("Residue contacts\n(within + between monomers)")
+    apply_frame_xlim(ax, cal)
+    if show:
+        plt.show()
+    return fig
 
 
-def plot_total_intercontacts_per_frame(cache: ContactCache) -> None:
-    plt.figure(figsize=(7, 4))
-    plt.plot(cache.frames, cache.ninter, marker="o")
-    plt.xlabel("Frame")
-    plt.ylabel("Total inter-segment residue contacts")
-    plt.title("Intercontacts vs frame")
-    plt.grid(alpha=0.3)
-    plt.tight_layout()
-    plt.show()
+@styled
+def plot_total_intercontacts_per_frame(cache: ContactCache, *, calibration: Optional[PlotCalibration | dict] = None, show: bool = True):
+    """Residue contacts between different monomers in each frame. Returns the figure."""
+    cal = resolve_plot_calibration(calibration)
+    fig, ax = new_figure(width="single", height=2.2, calibration=cal)
+    x, xlabel = time_axis(cache.frames, cal)
+    ax.plot(x, cache.ninter, color=PALETTE["blue"], **series_style(len(x), cal))
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel("Inter-monomer\nresidue contacts")
+    ax.set_ylim(bottom=0)
+    apply_frame_xlim(ax, cal)
+    if show:
+        plt.show()
+    return fig
 
 
+@styled
 def plot_pathway_sizes(
     frames: np.ndarray,
     pathways: Iterable[Pathway],
@@ -187,11 +290,15 @@ def plot_pathway_sizes(
     calibration: Optional[PlotCalibration | dict] = None,
     label_mode: Optional[str] = None,
     show_legend: Optional[bool] = None,
-) -> None:
-    """Plot old linear pathway sizes with calibrated y-axis."""
+    show: bool = True,
+):
+    """Size of each legacy (linear) pathway against time, with a calibrated size axis.
+
+    Only pathways lasting at least ``min_duration`` frames are drawn. Returns
+    the figure.
+    """
     cal = resolve_plot_calibration(calibration)
-    plt.figure(figsize=(8, 5))
-    ax = plt.gca()
+    fig, ax = new_figure(width="onehalf", height=2.8, calibration=cal)
     plotted = 0
     observed_max = 0.0
     for p in pathways:
@@ -201,21 +308,146 @@ def plot_pathway_sizes(
         e = sidx + p.duration
         y = np.asarray(p.sizes, dtype=float)
         observed_max = max(observed_max, float(np.max(y)) if y.size else 0.0)
-        ax.plot(frames[sidx:e], y, marker="o", markersize=cal.marker_size, linewidth=cal.line_width, label=display_oligomer_label(p.label, cal, label_mode))
+        x, _ = time_axis(frames[sidx:e], cal)
+        ax.plot(x, y, drawstyle="steps-post", label=display_oligomer_label(p.label, cal, label_mode),
+                **series_style(len(x), cal), **_cycled_line_styles(plotted))
         plotted += 1
+    ax.set_xlabel(time_label(cal))
     if plotted:
-        ax.set_title(f"Oligomer size vs time (life ≥ {min_duration} frames)")
-        ax.set_xlabel("Frame")
-        calibrate_size_axis(ax, cal, observed_max=observed_max, ylabel="Cluster size")
+        calibrate_size_axis(ax, cal, observed_max=observed_max, ylabel="Oligomer size (monomers)")
         if legend_enabled(cal, show_legend):
-            ax.legend(fontsize=8, bbox_to_anchor=(1.05, 1), loc="upper left")
+            _series_legend(ax, plotted)
     else:
+        ax.set_ylabel("Oligomer size (monomers)")
         ax.text(0.5, 0.5, f"No pathway lasts ≥ {min_duration} frames", ha="center", va="center", transform=ax.transAxes)
-    ax.grid(alpha=0.3)
-    plt.tight_layout()
-    plt.show()
+    apply_frame_xlim(ax, cal)
+    if show:
+        plt.show()
+    return fig
 
 
+def _conditional_transitions(P: np.ndarray) -> np.ndarray:
+    """Row-normalise a transition matrix (counts, joint or conditional) to P(b | a)."""
+    P = np.asarray(P, dtype=float)
+    rows = P.sum(axis=1, keepdims=True)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        Q = np.where(rows > 0, P / np.where(rows > 0, rows, 1.0), 0.0)
+    return Q
+
+
+def _draw_size_transition_network(ax, M: np.ndarray, labels: np.ndarray, *, thr: float, remove_self_loops: bool,
+                                  layout: str, seed: int, calibration, node_size_by: str, show_legend: bool):
+    """Draw the size-transition network on ``ax``; return the NetworkX graph.
+
+    Edges are the conditional probabilities P(size b at t+1 | size a at t) above
+    ``thr``; growth (b > a) in blue, shrinkage in vermillion, width proportional
+    to probability. Node area shows how often each size occurs (``mass``) or the
+    size itself (``size``).
+    """
+    import networkx as nx
+    from matplotlib.lines import Line2D
+    from matplotlib.patches import FancyArrowPatch
+
+    cal = resolve_plot_calibration(calibration)
+    P_raw = np.asarray(M, dtype=float)
+    Q = _conditional_transitions(P_raw)
+    if node_size_by == "mass":
+        mass = P_raw.sum(axis=1) + P_raw.sum(axis=0)
+        values = mass if np.nanmax(mass) > np.nanmin(mass) else np.ones_like(mass)
+    elif node_size_by == "size":
+        values = labels.astype(float)
+    else:
+        raise ValueError("node_size_by must be 'mass' or 'size'")
+    areas = scale_node_sizes(values, cal) if len(values) else np.array([])
+    if layout == "arc" and len(labels):
+        # Keep neighbouring size nodes from overlapping on the line.
+        fig_w = ax.figure.get_size_inches()[0]
+        spacing_pt = fig_w * ax.get_position().width * 72.0 / max(len(labels), 1)
+        areas = np.minimum(areas, (0.85 * spacing_pt) ** 2)
+
+    G = nx.DiGraph()
+    for idx, size_label in enumerate(labels):
+        G.add_node(int(size_label), size=float(areas[idx]))
+    edges = []
+    for i, a in enumerate(labels):
+        for j, b in enumerate(labels):
+            prob = float(Q[i, j])
+            if prob <= thr or (a == b and remove_self_loops):
+                continue
+            if a == b:
+                continue  # a self-transition cannot be drawn as an arc; it is the stay probability
+            G.add_edge(int(a), int(b), weight=prob)
+            edges.append((int(a), int(b), prob))
+    probs = np.array([e[2] for e in edges]) if edges else np.array([])
+
+    def width(prob):
+        if probs.size == 0 or probs.max() <= probs.min():
+            return 1.0
+        return 0.4 + 2.2 * (prob - probs.min()) / (probs.max() - probs.min())
+
+    if layout == "arc":
+        x = {int(s): float(s) for s in labels}
+        pos = {n: (x[n], 0.0) for n in G.nodes}
+        rad = 0.35  # growth (a < b) bends above the axis, shrinkage below
+        up = max((b - a for a, b, _ in edges if b > a), default=0.0)
+        down = max((a - b for a, b, _ in edges if b < a), default=0.0)
+        for a, b, prob in edges:
+            color = PALETTE["blue"] if b > a else PALETTE["vermillion"]
+            arrow = FancyArrowPatch((x[a], 0.0), (x[b], 0.0), connectionstyle=f"arc3,rad={-rad}",
+                                    arrowstyle="-|>", mutation_scale=5, linewidth=width(prob), color=color,
+                                    alpha=0.85, shrinkA=4, shrinkB=4, zorder=1)
+            ax.add_patch(arrow)
+        nx.draw_networkx_nodes(G, pos, ax=ax, node_size=[G.nodes[n]["size"] for n in G.nodes],
+                               node_color=PALETTE["light_grey"], edgecolors=PALETTE["dark_grey"], linewidths=0.5)
+        # networkx switches tick labels off; the size axis needs them.
+        ax.tick_params(axis="x", which="both", bottom=True, labelbottom=True)
+        ax.set_xlim(labels[0] - 0.6, labels[-1] + 0.6)
+        # Just enough height for the highest arc each way (arc3 peaks at rad*d/2).
+        head = 0.35
+        ax.set_ylim(-(0.5 * rad * down + head), 0.5 * rad * up + head)
+        ax.set_yticks([])
+        ax.spines["left"].set_visible(False)
+        from matplotlib.ticker import MaxNLocator
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=8, integer=True))
+        ax.set_xlabel("Oligomer size (monomers)")
+        if up > 0:
+            ax.text(0.0, 1.0, "growth", transform=ax.transAxes, ha="left", va="top", fontsize=6, color=PALETTE["blue"])
+        if down > 0:
+            ax.text(0.0, 0.0, "shrinkage", transform=ax.transAxes, ha="left", va="bottom", fontsize=6, color=PALETTE["vermillion"])
+    elif layout == "spring":
+        pos = nx.spring_layout(G, seed=seed, weight="weight")
+        common = dict(arrows=True, arrowstyle="-|>", arrowsize=6, node_size=[G.nodes[n]["size"] for n in G.nodes])
+        fwd = [(a, b) for a, b, _ in edges if b > a]
+        rev = [(a, b) for a, b, _ in edges if b < a]
+        nx.draw_networkx_edges(G, pos, ax=ax, edgelist=fwd, width=[width(G.edges[e]["weight"]) for e in fwd],
+                               edge_color=PALETTE["blue"], connectionstyle="arc3,rad=0.2", **common)
+        nx.draw_networkx_edges(G, pos, ax=ax, edgelist=rev, width=[width(G.edges[e]["weight"]) for e in rev],
+                               edge_color=PALETTE["vermillion"], connectionstyle="arc3,rad=0.2", **common)
+        nx.draw_networkx_nodes(G, pos, ax=ax, node_size=[G.nodes[n]["size"] for n in G.nodes],
+                               node_color=PALETTE["light_grey"], edgecolors=PALETTE["dark_grey"], linewidths=0.5)
+        nx.draw_networkx_labels(G, pos, ax=ax, labels={n: str(n) for n in G.nodes}, font_size=6)
+        ax.axis("off")
+        if show_legend:
+            ax.legend(handles=[Line2D([0], [0], color=PALETTE["blue"], lw=1.2, label="Growth"),
+                               Line2D([0], [0], color=PALETTE["vermillion"], lw=1.2, label="Shrinkage")],
+                      loc="upper left", bbox_to_anchor=(1.0, 1.0))
+    else:
+        raise ValueError("layout must be 'arc' or 'spring'")
+    return G
+
+
+def _size_labels_and_block(M, min_size, cal):
+    max_size = np.asarray(M).shape[0] - 1
+    if cal.matrix_max_size is not None:
+        max_size = min(max_size, int(cal.matrix_max_size))
+    if max_size < int(min_size):
+        raise ValueError("No size states available for the requested min_size/matrix_max_size")
+    labels = np.arange(int(min_size), int(max_size) + 1)
+    P = np.asarray(M, dtype=float)[int(min_size):max_size + 1, int(min_size):max_size + 1]
+    return labels, P
+
+
+@styled
 def network_plot_global(
     M: np.ndarray,
     thr: float = 1e-3,
@@ -224,147 +456,126 @@ def network_plot_global(
     *,
     min_size: int = 1,
     calibration: Optional[PlotCalibration | dict] = None,
-) -> None:
-    """Directed global cluster-size transition graph with calibrated node sizes.
+    layout: str = "arc",
+    node_size_by: str = "mass",
+    show_legend: Optional[bool] = None,
+    show: bool = True,
+):
+    """Directed cluster-size transition network of the whole system.
 
-    The old implementation scaled node area directly as size * 500. That becomes
-    unreadable when cluster size approaches 100. This version caps node area using
-    ``PlotCalibration.node_size_min`` and ``node_size_max``.
+    ``M`` may hold counts, joint probabilities or conditional probabilities:
+    edges always show the conditional probability P(size b at t+1 | size a at t),
+    and only those above ``thr`` are drawn. ``layout="arc"`` (default) places
+    sizes on a line with growth arcs above it and shrinkage arcs below;
+    ``layout="spring"`` gives the force-directed graph of CoAna 3.10. Node area
+    shows how often a size occurs (``node_size_by="mass"``) or the size itself
+    (``"size"``), bounded by the calibration. Self-transitions (staying at the
+    same size) are not drawn. Returns the figure.
     """
-    import networkx as nx
-
     cal = resolve_plot_calibration(calibration)
-    max_size = M.shape[0] - 1
-    if cal.matrix_max_size is not None:
-        max_size = min(max_size, int(cal.matrix_max_size))
-    if max_size < min_size:
-        raise ValueError("No size states available for the requested min_size/matrix_max_size")
-
-    labels = np.arange(int(min_size), int(max_size) + 1)
-    P = np.asarray(M)[min_size:max_size + 1, min_size:max_size + 1]
-
-    G = nx.DiGraph()
-    node_areas = scale_node_sizes(labels, cal)
-    for idx, size_label in enumerate(labels):
-        G.add_node(idx, size=float(node_areas[idx]), label=str(int(size_label)))
-
-    edges_fwd, widths_fwd = [], []
-    edges_rev, widths_rev = [], []
-    for i in range(P.shape[0]):
-        for j in range(P.shape[1]):
-            if P[i, j] <= thr:
-                continue
-            if remove_self_loops and i == j:
-                continue
-            G.add_edge(i, j, weight=float(P[i, j]))
-            if i < j:
-                edges_fwd.append((i, j))
-                widths_fwd.append(max(0.5, float(P[i, j]) * 40))
-            else:
-                edges_rev.append((i, j))
-                widths_rev.append(max(0.5, float(P[i, j]) * 40))
-
-    pos = nx.spring_layout(G, seed=seed, weight="weight")
-    node_sizes = [G.nodes[n]["size"] for n in G.nodes]
-
-    plt.figure(figsize=(8, 6))
-    nx.draw_networkx_nodes(G, pos, node_size=node_sizes)
-    nx.draw_networkx_labels(G, pos, labels={n: G.nodes[n]["label"] for n in G.nodes})
-
-    edge_common = dict(arrows=True, arrowstyle='-|>', arrowsize=20, min_source_margin=20, min_target_margin=25)
-    nx.draw_networkx_edges(G, pos, edgelist=edges_fwd, width=widths_fwd, edge_color="royalblue", connectionstyle="arc3,rad=0.2", **edge_common)
-    nx.draw_networkx_edges(G, pos, edgelist=edges_rev, width=widths_rev, edge_color="orangered", connectionstyle="arc3,rad=-0.25", **edge_common)
-    plt.title("Cluster-size Transition Graph")
-    plt.axis("off")
-    plt.tight_layout()
-    plt.show()
+    labels, P = _size_labels_and_block(M, min_size, cal)
+    fig, ax = new_figure(width="onehalf", height=2.6 if layout == "arc" else 3.6, calibration=cal)
+    _draw_size_transition_network(ax, P, labels, thr=thr, remove_self_loops=remove_self_loops, layout=layout,
+                                  seed=seed, calibration=cal, node_size_by=node_size_by,
+                                  show_legend=legend_enabled(cal, show_legend))
+    if show:
+        plt.show()
+    return fig
 
 
 def _draw_transition_graph(ax, M: np.ndarray, thr: float = 1e-3, seed: int = 40, node_size_mode: str = "total", *, calibration: Optional[PlotCalibration | dict] = None) -> None:
-    import networkx as nx
-
+    """Dashboard panel: size-transition network of one pathway (sizes 1 and up)."""
     cal = resolve_plot_calibration(calibration)
-    P = np.asarray(M)[1:, 1:]
-    if node_size_mode == "out":
-        mass = P.sum(axis=1)
-    elif node_size_mode == "in":
-        mass = P.sum(axis=0)
-    elif node_size_mode == "total":
-        mass = P.sum(axis=1) + P.sum(axis=0)
-    else:
+    if node_size_mode not in ("out", "in", "total"):
         raise ValueError("node_size_mode must be one of: out, in, total")
-
-    if mass.size and float(np.nanmax(mass)) > 0:
-        node_sizes = scale_node_sizes(mass, cal)
-    else:
-        node_sizes = np.full(P.shape[0], (cal.node_size_min + cal.node_size_max) / 2.0)
-
-    G = nx.DiGraph()
-    for s in range(P.shape[0]):
-        G.add_node(s, size=float(node_sizes[s]))
-
-    edges_fwd, widths_fwd = [], []
-    edges_rev, widths_rev = [], []
-    for i in range(P.shape[0]):
-        for j in range(P.shape[1]):
-            if P[i, j] <= thr:
-                continue
-            if i == j:
-                continue
-            G.add_edge(i, j, weight=float(P[i, j]))
-            w = float(P[i, j]) * 30.0
-            if i < j:
-                edges_fwd.append((i, j))
-                widths_fwd.append(w)
-            else:
-                edges_rev.append((i, j))
-                widths_rev.append(w)
-
-    pos = nx.spring_layout(G, seed=seed, weight="weight")
-    nx.draw_networkx_nodes(G, pos, ax=ax, node_size=[G.nodes[n]["size"] for n in G.nodes])
-    nx.draw_networkx_labels(G, pos, ax=ax, labels={n: str(n + 1) for n in G.nodes})
-    edge_common = dict(arrows=True, arrowstyle='-|>', arrowsize=16, min_source_margin=12, min_target_margin=14)
-    nx.draw_networkx_edges(G, pos, ax=ax, edgelist=edges_fwd, width=widths_fwd, connectionstyle="arc3,rad=0.2", **edge_common)
-    nx.draw_networkx_edges(G, pos, ax=ax, edgelist=edges_rev, width=widths_rev, connectionstyle="arc3,rad=-0.25", **edge_common)
-    ax.set_title("Transition graph")
-    ax.axis("off")
+    labels, P = _size_labels_and_block(M, 1, cal)
+    _draw_size_transition_network(ax, P, labels, thr=thr, remove_self_loops=True, layout="arc", seed=seed,
+                                  calibration=cal, node_size_by="mass", show_legend=False)
 
 
-def _draw_chain_graph(ax, members, cmap, inter_thresh, title="", label_map=None, node_size: float = 420.0):
+def _snapshot_graph_on_ax(ax, G, *, label_map=None, node_size: Optional[float] = None, weighted: bool = False) -> None:
+    """Contact network of one snapshot: circular layout, labels for small oligomers only."""
     import networkx as nx
 
+    ax.set_axis_off()
+    n = G.number_of_nodes()
+    if n == 0:
+        ax.text(0.5, 0.5, "no members", ha="center", va="center", transform=ax.transAxes, fontsize=7)
+        return
+    pos = nx.circular_layout(G) if n > 1 else {next(iter(G.nodes)): (0.0, 0.0)}
+    if node_size is None:
+        node_size = float(np.clip(260.0 / max(n, 1) ** 0.8, 12.0, 120.0))
+    if G.number_of_edges():
+        if weighted:
+            w = np.array([float(G.edges[e].get("weight", 1.0)) for e in G.edges])
+            widths = 0.4 + 1.8 * (w - w.min()) / (w.max() - w.min()) if w.max() > w.min() else np.full(len(w), 0.8)
+        else:
+            widths = 0.6
+        nx.draw_networkx_edges(G, pos, ax=ax, edge_color=PALETTE["dark_grey"], width=widths)
+    nx.draw_networkx_nodes(G, pos, ax=ax, node_color=PALETTE["blue"], node_size=node_size, linewidths=0)
+    if n <= 12:
+        labels = {v: str(label_map.get(v, v)) for v in G.nodes} if label_map else {v: str(v) for v in G.nodes}
+        nx.draw_networkx_labels(G, pos, ax=ax, labels=labels, font_color="white", font_size=5)
+    ax.set_xlim(-1.3, 1.3)
+    ax.set_ylim(-1.3, 1.3)
+    ax.set_aspect("equal")
+
+
+def _three_snapshot_axes(ax):
+    """Three stacked inset axes with room above each for its title."""
+    ax.set_axis_off()
+    return [ax.inset_axes([0.0, y0, 1.0, 0.23]) for y0 in (0.64, 0.32, 0.0)]
+
+
+def _weighted_contact_graph(members, cmap, inter_thresh):
+    import networkx as nx
+
+    G = nx.Graph()
     members = list(members)
-    if len(members) == 0:
+    G.add_nodes_from(members)
+    for i in range(len(members) - 1):
+        for j in range(i + 1, len(members)):
+            a, b = members[i], members[j]
+            if cmap[a, b] >= inter_thresh:
+                G.add_edge(a, b, weight=int(cmap[a, b]))
+    return G
+
+
+def _draw_three_config_chain_graphs(ax, members_start, cmap_start, fr_start, members_peak, cmap_peak, fr_peak, members_last, cmap_last, fr_last, inter_thresh, label_map=None, node_size: Optional[float] = None, calibration=None):
+    """Dashboard panel 6: contact networks at the first, peak and last frame (edge width = residue contacts)."""
+    cal = resolve_plot_calibration(calibration)
+    subaxes = _three_snapshot_axes(ax)
+    for sub, name, members, cmap, fr in zip(
+        subaxes, ("First", "Peak", "Last"),
+        (members_start, members_peak, members_last), (cmap_start, cmap_peak, cmap_last), (fr_start, fr_peak, fr_last),
+    ):
+        G = _weighted_contact_graph(members, cmap, inter_thresh)
+        _snapshot_graph_on_ax(sub, G, label_map=label_map, node_size=node_size, weighted=True)
+        sub.set_title(f"{name}: {_time_text(fr, cal)}, N = {len(members)}", fontsize=7, loc="center", pad=1.5)
+
+
+def _time_text(frame, calibration) -> str:
+    cal = resolve_plot_calibration(calibration)
+    if cal.time_per_frame is None:
+        return f"frame {int(frame)}"
+    t, _ = time_axis([frame], cal)
+    return f"{t[0]:g} {cal.time_unit}"
+
+
+def _draw_chain_graph(ax, members, cmap, inter_thresh, title="", label_map=None, node_size: Optional[float] = None):
+    """Contact network of one set of members (kept for code that calls it directly)."""
+    G = _weighted_contact_graph(members, cmap, inter_thresh)
+    if len(list(members)) == 0:
         ax.text(0.5, 0.5, "No members", ha="center", va="center", transform=ax.transAxes)
         ax.axis("off")
         return
-
-    G = nx.Graph()
-    for m in members:
-        G.add_node(m)
-    for i in range(len(members) - 1):
-        for j in range(i + 1, len(members)):
-            a = members[i]
-            b = members[j]
-            if cmap[a, b] >= inter_thresh:
-                G.add_edge(a, b, weight=int(cmap[a, b]))
-
-    pos = {m: (k, 0.0) for k, m in enumerate(members)}
-    labels = {m: (label_map[m] if (label_map and m in label_map) else str(m)) for m in G.nodes}
-    nx.draw_networkx_nodes(G, pos, ax=ax, node_size=float(node_size))
-    nx.draw_networkx_labels(G, pos, ax=ax, labels=labels, font_size=8)
-    nx.draw_networkx_edges(G, pos, ax=ax)
-    ax.set_title(title, fontsize=10)
-    ax.set_axis_off()
+    _snapshot_graph_on_ax(ax, G, label_map=label_map, node_size=node_size, weighted=True)
+    if title:
+        ax.set_title(title, fontsize=7, loc="center")
 
 
 def _fmt_member_list(members, per_line: int = 9, max_lines: int = 8) -> str:
-    """Compact multi-line member-id listing for the panel-6 side notes.
-
-    Plain ints (NumPy scalars would repr as ``np.int64(...)``), a fixed number
-    of ids per line, and a hard line cap so an 80-mer cannot overflow into the
-    neighbouring panels.
-    """
+    """Compact multi-line member-id listing (plain ints, capped line count)."""
     vals = [str(int(m)) for m in members]
     lines = [" ".join(vals[i : i + per_line]) for i in range(0, len(vals), per_line)]
     if len(lines) > max_lines:
@@ -373,155 +584,94 @@ def _fmt_member_list(members, per_line: int = 9, max_lines: int = 8) -> str:
     return "\n".join(lines)
 
 
-def _draw_three_config_chain_graphs(ax, members_start, cmap_start, fr_start, members_peak, cmap_peak, fr_peak, members_last, cmap_last, fr_last, inter_thresh, label_map=None, node_size: float = 420.0):
-    ax.axis("off")
-    ax_top = ax.inset_axes([0.02, 0.68, 0.72, 0.30])
-    ax_mid = ax.inset_axes([0.02, 0.36, 0.72, 0.30])
-    ax_bot = ax.inset_axes([0.02, 0.04, 0.72, 0.30])
-
-    _draw_chain_graph(ax_top, members_start, cmap_start, inter_thresh, title=f"Start (fr {fr_start})", label_map=label_map, node_size=node_size)
-    _draw_chain_graph(ax_mid, members_peak, cmap_peak, inter_thresh, title=f"Peak (fr {fr_peak})", label_map=label_map, node_size=node_size)
-    _draw_chain_graph(ax_bot, members_last, cmap_last, inter_thresh, title=f"Last (fr {fr_last})", label_map=label_map, node_size=node_size)
-
-    ax.text(0.76, 0.95, f"Start ({len(members_start)}):\n{_fmt_member_list(members_start)}",
-            transform=ax.transAxes, va="top", fontsize=7)
-    ax.text(0.76, 0.62, f"Peak ({len(members_peak)}):\n{_fmt_member_list(members_peak)}",
-            transform=ax.transAxes, va="top", fontsize=7)
-    ax.text(0.76, 0.29, f"Last ({len(members_last)}):\n{_fmt_member_list(members_last)}",
-            transform=ax.transAxes, va="top", fontsize=7)
+def _draw_snapshot_network(ax, G, label_map=None, node_size: Optional[float] = None):
+    _snapshot_graph_on_ax(ax, G, label_map=label_map, node_size=node_size, weighted=False)
 
 
-def _draw_snapshot_network(ax, G, label_map=None, node_size: float = 700.0):
-    import networkx as nx
-
-    ax.axis("off")
-    if G.number_of_nodes() == 0:
-        ax.text(0.5, 0.5, "empty", ha="center", va="center", transform=ax.transAxes)
-        return
-    pos = nx.circular_layout(G)
-    labels = {n: str(label_map.get(n, n)) for n in G.nodes} if label_map else {n: str(n) for n in G.nodes}
-    nx.draw_networkx_edges(G, pos, ax=ax, edge_color="black", width=1.6)
-    nx.draw_networkx_nodes(G, pos, ax=ax, node_color="royalblue", node_size=float(node_size))
-    nx.draw_networkx_labels(G, pos, ax=ax, labels=labels, font_color="white", font_size=10)
-
-
-def draw_panel9_small_world(ax9, *, cache: ContactCache, pathway: Pathway, members_start, fr_start, members_peak, fr_peak, members_last, fr_last, inter_thresh: int, label_map=None, n_rand: int = 30, seed: int = 0, node_size: float = 700.0):
-    ax9.axis("off")
-
+def draw_panel9_small_world(ax9, *, cache: ContactCache, pathway: Pathway, members_start, fr_start, members_peak, fr_peak, members_last, fr_last, inter_thresh: int, label_map=None, n_rand: int = 30, seed: int = 0, node_size: Optional[float] = None, calibration=None):
+    """Dashboard panel 9: contact graphs at the first, peak and last frame with small-world index S."""
     t_start, t_peak, t_last = _snapshot_indices(pathway)
-    cmap_start = cache.cmaps[int(_pathway_get(pathway, "start_idx")) + t_start]
-    cmap_peak = cache.cmaps[int(_pathway_get(pathway, "start_idx")) + t_peak]
-    cmap_last = cache.cmaps[int(_pathway_get(pathway, "start_idx")) + t_last]
-
-    Gs = build_contact_graph_snapshot(members_start, cmap_start, inter_thresh)
-    Gp = build_contact_graph_snapshot(members_peak, cmap_peak, inter_thresh)
-    Gl = build_contact_graph_snapshot(members_last, cmap_last, inter_thresh)
-
-    Ss = small_worldness_S(Gs, n_rand=n_rand, seed=seed + 1)
-    Sp = small_worldness_S(Gp, n_rand=n_rand, seed=seed + 2)
-    Sl = small_worldness_S(Gl, n_rand=n_rand, seed=seed + 3)
+    s0 = int(_pathway_get(pathway, "start_idx"))
+    cmaps = [cache.cmaps[s0 + t] for t in (t_start, t_peak, t_last)]
+    graphs = [build_contact_graph_snapshot(m, c, inter_thresh) for m, c in zip((members_start, members_peak, members_last), cmaps)]
+    scores = [small_worldness_S(G, n_rand=n_rand, seed=seed + k + 1) for k, G in enumerate(graphs)]
 
     def fmt(x):
-        return f"{x:.2f}" if np.isfinite(x) else "NaN"
+        return f"{x:.2f}" if np.isfinite(x) else "n/a"
 
-    def make_card(parent_ax, rect):
-        card = parent_ax.inset_axes(rect)
-        card.set_xticks([])
-        card.set_yticks([])
-        card.set_facecolor("white")
-        for spine in card.spines.values():
-            spine.set_visible(True)
-            spine.set_linewidth(2.0)
-            spine.set_edgecolor("royalblue")
-            spine.set_linestyle((0, (6, 4)))
-        return card
-
-    def add_network_area(card_ax):
-        net_ax = card_ax.inset_axes([0.02, 0.06, 0.96, 0.86])
-        net_ax.axis("off")
-        return net_ax
-
-    card1 = make_card(ax9, [0.02, 0.68, 0.96, 0.30])
-    card2 = make_card(ax9, [0.02, 0.36, 0.96, 0.30])
-    card3 = make_card(ax9, [0.02, 0.04, 0.96, 0.30])
-    net1 = add_network_area(card1)
-    net2 = add_network_area(card2)
-    net3 = add_network_area(card3)
-
-    card1.text(0.02, 0.98, f"Start (fr {fr_start})   S={fmt(Ss.S)}", transform=card1.transAxes, va="top", fontsize=10)
-    card2.text(0.02, 0.98, f"Peak  (fr {fr_peak})   S={fmt(Sp.S)}", transform=card2.transAxes, va="top", fontsize=10)
-    card3.text(0.02, 0.98, f"Last  (fr {fr_last})   S={fmt(Sl.S)}", transform=card3.transAxes, va="top", fontsize=10)
-
-    _draw_snapshot_network(net1, Gs, label_map=label_map, node_size=node_size)
-    _draw_snapshot_network(net2, Gp, label_map=label_map, node_size=node_size)
-    _draw_snapshot_network(net3, Gl, label_map=label_map, node_size=node_size)
-
-    return {"start": Ss, "peak": Sp, "last": Sl}
+    subaxes = _three_snapshot_axes(ax9)
+    for sub, name, G, sc, fr, members in zip(subaxes, ("First", "Peak", "Last"), graphs, scores,
+                                             (fr_start, fr_peak, fr_last), (members_start, members_peak, members_last)):
+        _snapshot_graph_on_ax(sub, G, label_map=label_map, node_size=node_size)
+        sub.set_title(f"{name}: N = {len(members)}, S = {fmt(sc.S)}", fontsize=7, loc="center", pad=1.5)
+    return {"start": scores[0], "peak": scores[1], "last": scores[2]}
 
 
-def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway, frames: np.ndarray, sizes: np.ndarray, inter_thresh: int, compactness_mode: str = "density", rg_use_mic: bool = True, transition_thr: float = 1e-3, label_map=None, msd_max_lag: int = 150, hide_member_curves: bool = True, hide_oligomer_curve: bool = False, sw_n_rand: int = 30, sw_seed: int = 0, calibration: Optional[PlotCalibration | dict] = None, panel6_node_size: float = 420.0, panel9_node_size: float = 700.0, show_legend: Optional[bool] = None):
-    TITLE_FS = 10
-    LABEL_FS = 9
+PANEL_TITLES = {
+    1: "Size",
+    2: "Contacts within the oligomer",
+    3: "Size free energy",
+    4: "Size transitions",
+    5: "Size transition network",
+    6: "Contact networks",
+    7: "Compactness",
+    8: "Mean squared displacement",
+    9: "Small-world index",
+}
+
+
+def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway, frames: np.ndarray, sizes: np.ndarray, inter_thresh: int, compactness_mode: str = "density", rg_use_mic: bool = True, transition_thr: float = 1e-3, label_map=None, msd_max_lag: int = 150, hide_member_curves: bool = True, hide_oligomer_curve: bool = False, sw_n_rand: int = 30, sw_seed: int = 0, calibration: Optional[PlotCalibration | dict] = None, panel6_node_size: Optional[float] = None, panel9_node_size: Optional[float] = None, show_legend: Optional[bool] = None):
     cal = resolve_plot_calibration(calibration)
     s = int(_pathway_get(pathway, "start_idx"))
     dur = int(_pathway_get(pathway, "duration"))
     sets = list(_pathway_get(pathway, "sets"))
-    label = _pathway_get(pathway, "label")
-    display_label = display_oligomer_label(label, cal)
+    x, xlabel = time_axis(frames, cal)
+    line = series_style(len(x), cal)
+    if panel_id in (1, 2, 7):
+        from matplotlib.ticker import MaxNLocator
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=4))
 
     if panel_id == 1:
-        ax.plot(frames, sizes, marker="o", markersize=cal.marker_size, linewidth=cal.line_width)
-        ax.axvspan(frames[0], frames[-1], alpha=0.10)
-        ax.set_title(f"Size vs frame\n{display_label}", fontsize=TITLE_FS)
-        ax.set_xlabel("Frame", fontsize=LABEL_FS)
-        calibrate_size_axis(ax, cal, observed_max=float(np.max(sizes)) if len(sizes) else None, ylabel="Oligomer size")
-        ax.tick_params(axis="both", labelsize=8)
-        ax.grid(alpha=0.3)
-        ax.text(0.02, 0.95, f"life={dur}", transform=ax.transAxes, va="top", fontsize=8)
+        step = int(np.min(np.diff(frames))) if len(frames) > 1 and np.all(np.diff(frames) > 0) else 1
+        x_end, _ = time_axis([frames[-1] + step], cal)
+        ax.plot(np.append(x, x_end), np.append(sizes, sizes[-1]), drawstyle="steps-post", color=PALETTE["blue"], **line)
+        ax.set_xlabel(xlabel)
+        calibrate_size_axis(ax, cal, observed_max=float(np.max(sizes)) if len(sizes) else None, ylabel="Oligomer size (monomers)")
+        life = f"{dur} frames" if cal.time_per_frame is None else f"{dur * float(cal.time_per_frame):g} {cal.time_unit}"
+        ax.text(0.98, 0.04, f"lifetime {life}", transform=ax.transAxes, ha="right", va="bottom", fontsize=6)
         return {}
 
     if panel_id == 2:
         intercontacts = np.array([intra_cluster_contacts(sets[t], cache.cmaps[s + t]) for t in range(dur)], dtype=float)
-        ax.plot(frames, intercontacts, marker="o")
-        ax.set_title("Intercontacts (within oligomer)", fontsize=TITLE_FS)
-        ax.set_xlabel("Frame", fontsize=LABEL_FS)
-        calibrate_contact_axis(ax, cal, ylabel="Contacts")
-        ax.grid(alpha=0.3)
+        ax.plot(x, intercontacts, color=PALETTE["blue"], **line)
+        ax.set_xlabel(xlabel)
+        calibrate_contact_axis(ax, cal, ylabel="Inter-monomer contacts")
+        ax.set_ylim(bottom=0)
         return {"intercontacts": intercontacts}
 
     if panel_id == 3:
         profile = compute_free_energy_from_sizes(sizes, shift_min_to_zero=True)
-        # Plot the uncertainty, not just the curve. The profile's whole vertical
-        # extent is ln(c_max/c_min) and most bins hold a handful of frames, so
-        # without error bars this panel reads as structure it cannot support.
+        # Plot the uncertainty, not just the curve: most bins hold few frames.
         if profile.F_stderr is not None:
-            ax.errorbar(
-                profile.sizes, profile.F_over_kBT, yerr=profile.F_stderr,
-                marker="o", capsize=2, linewidth=1.0, elinewidth=0.8,
-            )
+            ax.errorbar(profile.sizes, profile.F_over_kBT, yerr=profile.F_stderr, marker="o", markersize=cal.marker_size,
+                        linewidth=cal.line_width, elinewidth=0.6, color=PALETTE["blue"])
         else:
-            ax.plot(profile.sizes, profile.F_over_kBT, marker="o")
-        ax.set_title("Free-energy landscape", fontsize=TITLE_FS)
-        ax.set_xlabel("Size", fontsize=LABEL_FS)
-        ax.set_ylabel("F / (kB·T)", fontsize=LABEL_FS)
-        ax.grid(alpha=0.3)
+            ax.plot(profile.sizes, profile.F_over_kBT, marker="o", markersize=cal.marker_size, color=PALETTE["blue"])
+        ax.set_xlabel("Oligomer size (monomers)")
+        ax.set_ylabel(r"$F/k_\mathrm{B}T$")
+        integer_axis(ax, "x")
+        if len(profile.sizes) == 1:
+            only = float(profile.sizes[0])
+            ax.set_xlim(only - 1.0, only + 1.0)
         return {"free_energy": profile}
 
     if panel_id == 4:
         T = pathway_transition_matrix(list(sizes))
         M = _transition_prob_matrix(T, normalise="all")
         Mp, labels = matrix_display_slice(M, min_size=1, calibration=cal)
-        im = ax.imshow(Mp, origin="lower")
-        ax.set_title("Transition matrix", fontsize=TITLE_FS)
-        ax.set_xlabel("size(t+1)", fontsize=LABEL_FS)
-        ax.set_ylabel("size(t)", fontsize=LABEL_FS)
-        step = cal.size_tick_step or max(1, len(labels) // 8)
-        tick_idx = [i for i, lab in enumerate(labels) if (lab - labels[0]) % step == 0] if labels else []
-        ax.set_xticks(tick_idx)
-        ax.set_yticks(tick_idx)
-        ax.set_xticklabels([labels[i] for i in tick_idx], fontsize=8)
-        ax.set_yticklabels([labels[i] for i in tick_idx], fontsize=8)
-        fig.colorbar(im, ax=ax, fraction=0.046, pad=0.02)
+        _draw_size_matrix(ax, Mp, labels, normalise="all", cmap="Blues", log_color=True, calibration=cal)
+        ax.set_xlabel("Size at t+1")
+        ax.set_ylabel("Size at t")
         return {"T_counts": T, "M_prob": M}
 
     if panel_id == 5:
@@ -536,24 +686,13 @@ def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway
 
     if panel_id == 6:
         t_start, t_peak, t_last = _snapshot_indices(pathway)
-        members_start = sorted(list(sets[t_start]))
-        members_peak = sorted(list(sets[t_peak]))
-        members_last = sorted(list(sets[t_last]))
+        members = [sorted(list(sets[t])) for t in (t_start, t_peak, t_last)]
         try:
             _draw_three_config_chain_graphs(
-                ax,
-                members_start,
-                cache.cmaps[s + t_start],
-                int(frames[t_start]),
-                members_peak,
-                cache.cmaps[s + t_peak],
-                int(frames[t_peak]),
-                members_last,
-                cache.cmaps[s + t_last],
-                int(frames[t_last]),
-                inter_thresh=inter_thresh,
-                label_map=label_map,
-                node_size=panel6_node_size,
+                ax, members[0], cache.cmaps[s + t_start], int(frames[t_start]),
+                members[1], cache.cmaps[s + t_peak], int(frames[t_peak]),
+                members[2], cache.cmaps[s + t_last], int(frames[t_last]),
+                inter_thresh=inter_thresh, label_map=label_map, node_size=panel6_node_size, calibration=cal,
             )
         except ImportError:
             ax.axis("off")
@@ -566,56 +705,48 @@ def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway
             ax.axis("off")
             ax.text(0.5, 0.5, f"Compactness '{compactness_mode}' unavailable", ha="center", va="center", transform=ax.transAxes)
         else:
-            ax.plot(frames, y, marker="o")
-            ax.grid(alpha=0.3)
-            ax.set_xlabel("Frame", fontsize=LABEL_FS)
-            ax.set_ylabel(compactness_mode, fontsize=LABEL_FS)
-        ax.set_title(f"Compactness ({compactness_mode})", fontsize=TITLE_FS)
+            ax.plot(x, y, color=PALETTE["blue"], **line)
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel(COMPACTNESS_LABELS.get(compactness_mode.lower(), compactness_mode))
         return {"compactness": y}
 
     if panel_id == 8:
         try:
             msd_out = msd_pathway_peak_members(cache, pathway, max_lag=msd_max_lag)
-            lags = msd_out["lags"]
+            lags = np.asarray(msd_out["lags"], dtype=float)
+            dt = float(cal.time_per_frame) if cal.time_per_frame is not None else 1.0
+            lag_x = lags * dt
             if not hide_member_curves:
-                for curve in msd_out["msd_members"]:
-                    ax.plot(lags, curve, linewidth=0.8, alpha=0.35)
-            ax.plot(lags, msd_out["msd_mean"], linewidth=2.2, marker="o", label="mean MSD (members)")
+                for k, curve in enumerate(msd_out["msd_members"]):
+                    ax.plot(lag_x, curve, linewidth=0.5, alpha=0.5, color=PALETTE["grey"],
+                            label="Members" if k == 0 else None)
+            ax.plot(lag_x, msd_out["msd_mean"], color=PALETTE["blue"], label="Member mean", linewidth=1.2)
             if not hide_oligomer_curve:
-                ax.plot(lags, msd_out["msd_oligo"], linewidth=2.2, marker="o", label="oligomer center MSD")
-            ax.set_title(f"MSD (pathway-only, peak N={len(msd_out['peak_members'])})", fontsize=TITLE_FS)
-            ax.set_xlabel("Lag (frames)", fontsize=LABEL_FS)
-            ax.set_ylabel("MSD", fontsize=LABEL_FS)
-            ax.grid(alpha=0.3)
+                ax.plot(lag_x, msd_out["msd_oligo"], color=PALETTE["vermillion"], label="Oligomer centre", linewidth=1.2)
+            ax.set_xlabel(time_label(cal, lag=True))
+            ax.set_ylabel("MSD (Å$^2$)")
+            from matplotlib.ticker import MaxNLocator
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=4))
+            ax.text(0.98, 0.04, f"peak N = {len(msd_out['peak_members'])}", transform=ax.transAxes, ha="right", va="bottom", fontsize=6)
             if legend_enabled(cal, show_legend):
-                ax.legend(fontsize=8, loc="upper left", frameon=True)
+                ax.legend(loc="upper left")
             return {"msd": msd_out}
         except Exception as exc:
             ax.axis("off")
-            ax.text(0.5, 0.5, f"MSD unavailable\n{exc}", ha="center", va="center", transform=ax.transAxes)
+            ax.text(0.5, 0.5, f"MSD unavailable\n{exc}", ha="center", va="center", transform=ax.transAxes, fontsize=7)
             return {"msd": None}
 
     if panel_id == 9:
         t_start, t_peak, t_last = _snapshot_indices(pathway)
-        members_start = sorted(list(sets[t_start]))
-        members_peak = sorted(list(sets[t_peak]))
-        members_last = sorted(list(sets[t_last]))
+        members = [sorted(list(sets[t])) for t in (t_start, t_peak, t_last)]
         try:
             sw_scores = draw_panel9_small_world(
-                ax,
-                cache=cache,
-                pathway=pathway,
-                members_start=members_start,
-                fr_start=int(frames[t_start]),
-                members_peak=members_peak,
-                fr_peak=int(frames[t_peak]),
-                members_last=members_last,
-                fr_last=int(frames[t_last]),
-                inter_thresh=inter_thresh,
-                label_map=label_map,
-                n_rand=sw_n_rand,
-                seed=sw_seed,
-                node_size=panel9_node_size,
+                ax, cache=cache, pathway=pathway,
+                members_start=members[0], fr_start=int(frames[t_start]),
+                members_peak=members[1], fr_peak=int(frames[t_peak]),
+                members_last=members[2], fr_last=int(frames[t_last]),
+                inter_thresh=inter_thresh, label_map=label_map, n_rand=sw_n_rand, seed=sw_seed,
+                node_size=panel9_node_size, calibration=cal,
             )
             return {"small_world": sw_scores}
         except ImportError:
@@ -626,7 +757,16 @@ def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway
     raise ValueError(f"Unknown panel_id {panel_id}")
 
 
-def plot_oligomer_panel(cache: ContactCache, finished: Iterable[Pathway], label: str, panel=1, *, inter_thresh: int = 1, use_segids: bool = False, compactness_mode: str = "density", rg_use_mic: bool = True, transition_thr: float = 1e-3, msd_max_lag: int = 150, hide_member_curves: bool = True, hide_oligomer_curve: bool = False, sw_n_rand: int = 30, sw_seed: int = 0, figsize=(8, 6), show: bool = True, calibration: Optional[PlotCalibration | dict] = None, label_mode: Optional[str] = None, show_legend: Optional[bool] = None, panel6_node_size: float = 420.0, panel9_node_size: float = 700.0):
+def _panel_figure_height(panel_id: int) -> float:
+    return 3.4 if panel_id in (6, 9) else 2.5
+
+
+@styled
+def plot_oligomer_panel(cache: ContactCache, finished: Iterable[Pathway], label: str, panel=1, *, inter_thresh: int = 1, use_segids: bool = False, compactness_mode: str = "density", rg_use_mic: bool = True, transition_thr: float = 1e-3, msd_max_lag: int = 150, hide_member_curves: bool = True, hide_oligomer_curve: bool = False, sw_n_rand: int = 30, sw_seed: int = 0, figsize=None, show: bool = True, calibration: Optional[PlotCalibration | dict] = None, label_mode: Optional[str] = None, show_legend: Optional[bool] = None, panel6_node_size: Optional[float] = None, panel9_node_size: Optional[float] = None):
+    """One panel of the oligomer dashboard (1-9 or its name, e.g. ``"msd"``) as a single-column figure.
+
+    Returns ``(fig, ax, extra)``, where ``extra`` holds the panel's data.
+    """
     panel_id = _resolve_panel_id(panel)
     pathway = _find_pathway(finished, label)
     s = int(_pathway_get(pathway, "start_idx"))
@@ -634,38 +774,31 @@ def plot_oligomer_panel(cache: ContactCache, finished: Iterable[Pathway], label:
     frames = np.asarray(cache.frames[s : s + dur], dtype=int)
     sizes = np.asarray(_pathway_get(pathway, "sizes"), dtype=int)
 
-    fig = plt.figure(figsize=figsize, constrained_layout=True)
-    ax = fig.add_subplot(111)
+    fig, ax = new_figure(width="single", height=_panel_figure_height(panel_id), figsize=figsize, calibration=calibration)
     extra = _draw_panel(
-        fig,
-        ax,
-        panel_id,
-        cache=cache,
-        pathway=pathway,
-        frames=frames,
-        sizes=sizes,
-        inter_thresh=inter_thresh,
-        compactness_mode=compactness_mode,
-        rg_use_mic=rg_use_mic,
-        transition_thr=transition_thr,
-        label_map=_get_label_map(cache, use_segids),
-        msd_max_lag=msd_max_lag,
-        hide_member_curves=hide_member_curves,
-        hide_oligomer_curve=hide_oligomer_curve,
-        sw_n_rand=sw_n_rand,
-        sw_seed=sw_seed,
-        calibration=calibration,
-        panel6_node_size=panel6_node_size,
-        panel9_node_size=panel9_node_size,
-        show_legend=show_legend,
+        fig, ax, panel_id, cache=cache, pathway=pathway, frames=frames, sizes=sizes, inter_thresh=inter_thresh,
+        compactness_mode=compactness_mode, rg_use_mic=rg_use_mic, transition_thr=transition_thr,
+        label_map=_get_label_map(cache, use_segids), msd_max_lag=msd_max_lag, hide_member_curves=hide_member_curves,
+        hide_oligomer_curve=hide_oligomer_curve, sw_n_rand=sw_n_rand, sw_seed=sw_seed, calibration=calibration,
+        panel6_node_size=panel6_node_size, panel9_node_size=panel9_node_size, show_legend=show_legend,
     )
-    fig.suptitle(f"Panel {panel_id}: {PANEL_NAMES[panel_id]} — {display_oligomer_label(label, calibration, label_mode)}", fontsize=12)
+    ax.set_title(f"{PANEL_TITLES[panel_id]}: {display_oligomer_label(label, calibration, label_mode)}", loc="left", fontsize=8)
     if show:
         plt.show()
     return fig, ax, extra
 
 
-def monitor_oligomer_label(cache: ContactCache, finished: Iterable[Pathway], label: str, inter_thresh: int, temperature_K: float = 330.0, transition_thr: float = 1e-3, figsize=(16, 11), use_segids: bool = False, compactness_mode: str = "density", rg_use_mic: bool = True, msd_max_lag: int = 150, hide_member_curves: bool = True, hide_oligomer_curve: bool = False, sw_n_rand: int = 30, sw_seed: int = 0, show: bool = True, calibration: Optional[PlotCalibration | dict] = None, label_mode: Optional[str] = None, show_legend: Optional[bool] = None, panel6_node_size: float = 420.0, panel9_node_size: float = 700.0):
+@styled
+def monitor_oligomer_label(cache: ContactCache, finished: Iterable[Pathway], label: str, inter_thresh: int, temperature_K: float = 330.0, transition_thr: float = 1e-3, figsize=None, use_segids: bool = False, compactness_mode: str = "density", rg_use_mic: bool = True, msd_max_lag: int = 150, hide_member_curves: bool = True, hide_oligomer_curve: bool = False, sw_n_rand: int = 30, sw_seed: int = 0, show: bool = True, calibration: Optional[PlotCalibration | dict] = None, label_mode: Optional[str] = None, show_legend: Optional[bool] = None, panel6_node_size: Optional[float] = None, panel9_node_size: Optional[float] = None):
+    """Nine-panel dashboard of one legacy pathway (double column).
+
+    Panels: (a) size, (b) contacts within the oligomer, (c) size free energy
+    with standard errors, (d) size-transition matrix, (e) size-transition
+    network, (f) contact networks at the first, peak and last frame, (g)
+    compactness, (h) mean squared displacement of the peak members and (i)
+    small-world index of the three snapshots. Returns a dict with the panel
+    data and the figure (key ``"figure"``).
+    """
     pathway = _find_pathway(finished, label)
     s = int(_pathway_get(pathway, "start_idx"))
     dur = int(_pathway_get(pathway, "duration"))
@@ -674,39 +807,23 @@ def monitor_oligomer_label(cache: ContactCache, finished: Iterable[Pathway], lab
 
     frames = np.asarray(cache.frames[s : s + dur], dtype=int)
     sizes = np.asarray(_pathway_get(pathway, "sizes"), dtype=int)
-    fig = plt.figure(figsize=figsize, constrained_layout=True)
-    fig.set_constrained_layout_pads(w_pad=0.03, h_pad=0.03, wspace=0.05, hspace=0.08)
-    gs = fig.add_gridspec(3, 3)
-    axes = [fig.add_subplot(gs[r, c]) for r in range(3) for c in range(3)]
+    fig, axs = new_figure(3, 3, width="double", height=7.0, figsize=figsize, calibration=calibration)
+    axes = list(np.ravel(axs))
 
     extras = {}
     for panel_id, ax in enumerate(axes, start=1):
         extra = _draw_panel(
-            fig,
-            ax,
-            panel_id,
-            cache=cache,
-            pathway=pathway,
-            frames=frames,
-            sizes=sizes,
-            inter_thresh=inter_thresh,
-            compactness_mode=compactness_mode,
-            rg_use_mic=rg_use_mic,
-            transition_thr=transition_thr,
-            label_map=_get_label_map(cache, use_segids),
-            msd_max_lag=msd_max_lag,
-            hide_member_curves=hide_member_curves,
-            hide_oligomer_curve=hide_oligomer_curve,
-            sw_n_rand=sw_n_rand,
-            sw_seed=sw_seed,
-            calibration=calibration,
-            panel6_node_size=panel6_node_size,
-            panel9_node_size=panel9_node_size,
-            show_legend=show_legend,
+            fig, ax, panel_id, cache=cache, pathway=pathway, frames=frames, sizes=sizes, inter_thresh=inter_thresh,
+            compactness_mode=compactness_mode, rg_use_mic=rg_use_mic, transition_thr=transition_thr,
+            label_map=_get_label_map(cache, use_segids), msd_max_lag=msd_max_lag,
+            hide_member_curves=hide_member_curves, hide_oligomer_curve=hide_oligomer_curve,
+            sw_n_rand=sw_n_rand, sw_seed=sw_seed, calibration=calibration,
+            panel6_node_size=panel6_node_size, panel9_node_size=panel9_node_size, show_legend=show_legend,
         )
         extras.update(extra)
-
-    fig.suptitle(f"Oligomer monitor dashboard — {display_oligomer_label(label, calibration, label_mode)}", fontsize=14)
+    for k, ax in enumerate(axes):
+        ax.set_title(f"({chr(ord('a') + k)}) {PANEL_TITLES[k + 1]}", loc="left", fontsize=7)
+    fig.suptitle(f"Oligomer {display_oligomer_label(label, calibration, label_mode)}", fontsize=9)
     if show:
         plt.show()
 
@@ -725,8 +842,8 @@ def monitor_oligomer_label(cache: ContactCache, finished: Iterable[Pathway], lab
         "msd": extras.get("msd"),
         "small_world": extras.get("small_world"),
         "compactness": extras.get("compactness"),
+        "figure": fig,
     }
-
 
 
 def _draw_panel9_style_snapshot_on_ax(
@@ -739,9 +856,9 @@ def _draw_panel9_style_snapshot_on_ax(
     n_rand: int = 30,
     seed: int = 0,
     frame_is_index: bool = False,
-    node_size: float = 700.0,
+    node_size: Optional[float] = None,
 ):
-    """Draw one Panel-9-style small-world snapshot on an existing axis."""
+    """Draw one contact-graph snapshot with its small-world index on an existing axis."""
     if frame_is_index:
         idx = int(frame)
         if idx < 0 or idx >= len(cache.frames):
@@ -758,25 +875,13 @@ def _draw_panel9_style_snapshot_on_ax(
     cmap = cache.cmaps[idx]
     G = build_contact_graph_snapshot(members, cmap, inter_thresh)
     score = small_worldness_S(G, n_rand=n_rand, seed=seed)
-
-    ax.axis("off")
-    card = ax.inset_axes([0.02, 0.02, 0.96, 0.96])
-    card.set_xticks([])
-    card.set_yticks([])
-    card.set_facecolor("white")
-    for spine in card.spines.values():
-        spine.set_visible(True)
-        spine.set_linewidth(2.0)
-        spine.set_edgecolor("royalblue")
-        spine.set_linestyle((0, (6, 4)))
-    net_ax = card.inset_axes([0.02, 0.08, 0.96, 0.88])
-    net_ax.axis("off")
-    fmt = lambda x: f"{x:.2f}" if np.isfinite(x) else "NaN"
-    card.text(0.02, 0.98, f"Frame {fr_num}   |   N={len(members)}   |   S={fmt(score.S)}", transform=card.transAxes, va="top", fontsize=11)
-    _draw_snapshot_network(net_ax, G, label_map=label_map, node_size=node_size)
+    fmt = lambda x: f"{x:.2f}" if np.isfinite(x) else "n/a"  # noqa: E731
+    _snapshot_graph_on_ax(ax, G, label_map=label_map, node_size=node_size)
+    ax.set_title(f"Frame {fr_num}\nN = {len(members)}, S = {fmt(score.S)}", fontsize=6, loc="center", pad=2)
     return {"frame": fr_num, "members": members, "S": score.S, "C": score.C, "L": score.L, "Cr": score.Cr, "Lr": score.Lr, "n": score.n, "m": score.m}
 
 
+@styled
 def plot_small_world_range(
     cache: ContactCache,
     finished: Iterable[Pathway],
@@ -789,13 +894,13 @@ def plot_small_world_range(
     n_rand: int = 30,
     seed: int = 0,
     label_map=None,
-    ncols: int = 8,
-    cell_figsize: tuple[float, float] = (3.0, 3.0),
+    ncols: int = 5,
+    cell_figsize: Optional[tuple[float, float]] = None,
     show: bool = True,
     label_mode: str = "full",
-    panel9_node_size: float = 700.0,
+    panel9_node_size: Optional[float] = None,
 ):
-    """Plot a series of Panel-9-style small-world snapshots for one pathway label.
+    """Contact-graph snapshots with small-world index S for a range of one pathway's frames.
 
     Parameters
     ----------
@@ -803,11 +908,16 @@ def plot_small_world_range(
         ``"pathway_index"`` interprets ``i`` and ``j`` as pathway-local indices.
         ``"absolute_frame"`` interprets them as trajectory frame numbers.
     ncols
-        Number of snapshots per row. Default is 8.
+        Number of snapshots per row (default 5). Each cell is
+        ``7 in / ncols`` wide unless ``cell_figsize`` is given.
+
+    Returns ``(fig, axes, table)`` with one table row per snapshot.
     """
     pathway = next((p for p in finished if _pathway_get(p, "label") == target_label), None)
     if pathway is None:
         raise ValueError(f"Pathway label not found: {target_label}")
+    if int(ncols) < 1:
+        raise ValueError("ncols must be at least 1")
 
     start_idx = int(_pathway_get(pathway, "start_idx"))
     duration = int(_pathway_get(pathway, "duration"))
@@ -832,10 +942,12 @@ def plot_small_world_range(
         raise ValueError("`by` must be either 'pathway_index' or 'absolute_frame'")
 
     n_panels = len(selected_t)
+    ncols = int(min(ncols, max(n_panels, 1)))
     nrows = max(1, math.ceil(n_panels / ncols))
-    fig_w = cell_figsize[0] * ncols
-    fig_h = cell_figsize[1] * nrows
-    fig, axes = plt.subplots(nrows, ncols, figsize=(fig_w, fig_h), constrained_layout=True)
+    if cell_figsize is None:
+        cell = 7.0 / max(ncols, 5)
+        cell_figsize = (cell, cell)
+    fig, axes = new_figure(nrows, ncols, figsize=(cell_figsize[0] * ncols, cell_figsize[1] * nrows + 0.25))
     axes = np.atleast_1d(axes).ravel()
 
     rows = []
@@ -843,18 +955,9 @@ def plot_small_world_range(
         ax = axes[k]
         cache_idx = start_idx + t
         fr_num = int(cache.frames[cache_idx])
-        members_t = sets[t]
         info = _draw_panel9_style_snapshot_on_ax(
-            ax=ax,
-            cache=cache,
-            members=members_t,
-            frame=fr_num,
-            inter_thresh=inter_thresh,
-            label_map=label_map,
-            n_rand=n_rand,
-            seed=seed + k,
-            frame_is_index=False,
-            node_size=panel9_node_size,
+            ax=ax, cache=cache, members=sets[t], frame=fr_num, inter_thresh=inter_thresh, label_map=label_map,
+            n_rand=n_rand, seed=seed + k, frame_is_index=False, node_size=panel9_node_size,
         )
         rows.append({
             "label": target_label,
@@ -875,99 +978,58 @@ def plot_small_world_range(
     for k in range(n_panels, len(axes)):
         axes[k].axis("off")
 
-    fig.suptitle(
-        f"Small-world snapshots — {display_oligomer_label(target_label, label_mode=label_mode)}\nrange=({i}, {j}), by={by}, {ncols} frames per row",
-        fontsize=14,
-    )
+    fig.suptitle(f"Oligomer {display_oligomer_label(target_label, label_mode=label_mode)}", fontsize=8)
     if show:
         plt.show()
     return fig, axes, pd.DataFrame(rows)
 
 
-
-def plot_panel9_style_snapshot(cache: ContactCache, members, frame: int, inter_thresh: int, label_map=None, n_rand: int = 30, seed: int = 0, figsize=(6, 4), frame_is_index: bool = False, show: bool = True, node_size: float = 700.0):
-    fig = plt.figure(figsize=figsize)
-    ax = fig.add_subplot(111)
+@styled
+def plot_panel9_style_snapshot(cache: ContactCache, members, frame: int, inter_thresh: int, label_map=None, n_rand: int = 30, seed: int = 0, figsize=None, frame_is_index: bool = False, show: bool = True, node_size: Optional[float] = None):
+    """Contact graph of ``members`` at one frame with its small-world index S. Returns ``(fig, ax, info)``."""
+    fig, ax = new_figure(width="single", height=2.6, figsize=figsize)
     out = _draw_panel9_style_snapshot_on_ax(
-        ax=ax,
-        cache=cache,
-        members=members,
-        frame=frame,
-        inter_thresh=inter_thresh,
-        label_map=label_map,
-        n_rand=n_rand,
-        seed=seed,
-        frame_is_index=frame_is_index,
-        node_size=node_size,
+        ax=ax, cache=cache, members=members, frame=frame, inter_thresh=inter_thresh, label_map=label_map,
+        n_rand=n_rand, seed=seed, frame_is_index=frame_is_index, node_size=node_size,
     )
-    plt.tight_layout()
     if show:
         plt.show()
     return fig, ax, out
 
 
+@styled
 def draw_transition_graph_from_prob(
     M: np.ndarray,
     thr: float = 1e-3,
     min_size: int = 2,
     max_size: Optional[int] = None,
     calibration: Optional[PlotCalibration | dict] = None,
-    title: str = "Cluster-size transition graph",
+    title: Optional[str] = None,
+    *,
+    layout: str = "arc",
+    node_size_by: str = "mass",
+    show_legend: Optional[bool] = None,
+    show: bool = True,
 ):
-    """Draw a directed transition graph from a size-transition probability matrix.
+    """Draw a directed size-transition network from a transition matrix.
 
-    This is a user-friendly alias around the global transition-network plotting
-    logic. ``M[a, b]`` is interpreted as the probability of transitioning from
-    oligomer size ``a`` to size ``b``. Use ``min_size=2`` to exclude monomers.
+    ``M[a, b]`` counts (or gives the probability of) transitions from oligomer
+    size ``a`` to size ``b``; rows are normalised, so edges show
+    P(size b at t+1 | size a at t). Use ``min_size=2`` to exclude monomers.
+    See :func:`network_plot_global` for ``layout`` and ``node_size_by``.
+    The calibration you pass is not modified.
 
-    Returns the NetworkX graph for further inspection.
+    Returns the NetworkX graph for further inspection; the figure is
+    ``plt.gcf()``.
     """
-    import networkx as nx
-
-    cal = resolve_plot_calibration(calibration)
-    if max_size is not None:
-        cal.matrix_max_size = int(max_size)
-    max_plot_size = np.asarray(M).shape[0] - 1
-    if cal.matrix_max_size is not None:
-        max_plot_size = min(max_plot_size, int(cal.matrix_max_size))
-    if max_plot_size < int(min_size):
-        raise ValueError("No size states available for requested min_size/max_size")
-
-    labels = np.arange(int(min_size), int(max_plot_size) + 1)
-    P = np.asarray(M, dtype=float)[int(min_size):max_plot_size + 1, int(min_size):max_plot_size + 1]
-
-    G = nx.DiGraph()
-    node_areas = scale_node_sizes(labels, cal)
-    for idx, size_label in enumerate(labels):
-        G.add_node(int(size_label), size=float(node_areas[idx]), label=str(int(size_label)))
-
-    edges_fwd, widths_fwd, edges_rev, widths_rev = [], [], [], []
-    for i, a in enumerate(labels):
-        for j, b in enumerate(labels):
-            prob = float(P[i, j])
-            if prob <= thr or a == b:
-                continue
-            G.add_edge(int(a), int(b), weight=prob)
-            width = max(0.5, prob * 40.0)
-            if a < b:
-                edges_fwd.append((int(a), int(b)))
-                widths_fwd.append(width)
-            else:
-                edges_rev.append((int(a), int(b)))
-                widths_rev.append(width)
-
-    pos = nx.spring_layout(G, seed=40, weight="weight")
-    plt.figure(figsize=(8, 6))
-    nx.draw_networkx_nodes(G, pos, node_size=[G.nodes[n]["size"] for n in G.nodes],
-                           node_color="lightsteelblue", edgecolors="black")
-    nx.draw_networkx_labels(G, pos, labels={n: str(n) for n in G.nodes}, font_size=10)
-    edge_common = dict(arrows=True, arrowstyle="-|>", arrowsize=18, min_source_margin=15, min_target_margin=18)
-    nx.draw_networkx_edges(G, pos, edgelist=edges_fwd, width=widths_fwd, edge_color="royalblue",
-                           connectionstyle="arc3,rad=0.2", **edge_common)
-    nx.draw_networkx_edges(G, pos, edgelist=edges_rev, width=widths_rev, edge_color="orangered",
-                           connectionstyle="arc3,rad=-0.25", **edge_common)
-    plt.title(title)
-    plt.axis("off")
-    plt.tight_layout()
-    plt.show()
+    cal = resolve_plot_calibration(calibration, matrix_max_size=int(max_size) if max_size is not None else None)
+    labels, P = _size_labels_and_block(M, min_size, cal)
+    fig, ax = new_figure(width="onehalf", height=2.6 if layout == "arc" else 3.6, calibration=cal)
+    G = _draw_size_transition_network(ax, P, labels, thr=thr, remove_self_loops=True, layout=layout, seed=40,
+                                      calibration=cal, node_size_by=node_size_by,
+                                      show_legend=legend_enabled(cal, show_legend))
+    if title:
+        ax.set_title(title, loc="center")
+    if show:
+        plt.show()
     return G

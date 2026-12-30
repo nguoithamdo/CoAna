@@ -4,10 +4,12 @@ from __future__ import annotations
 
 """Publication-oriented figure builders.
 
-These functions compose the lower-level analysis tables into figures that are
-useful for a manuscript: commitment predictors, LLPS coupling, and contact
-hotspot enrichment.  They are intentionally explicit rather than highly styled,
-so users can adapt them to journal-specific figure requirements.
+These functions compose the lower-level analysis tables into figures for a
+manuscript: commitment predictors, LLPS coupling and contact-hotspot
+enrichment. They use the CoAna house style
+(:mod:`oligomer_analysis.plotting_common`): journal column widths, 7-8 pt text
+and colour-blind-safe colours. Every one returns its figure and the table it
+was drawn from, so the numbers can be re-plotted or exported.
 """
 
 from typing import Optional, Sequence
@@ -25,39 +27,119 @@ from .llps import (
 )
 from .predictors import build_feature_table
 from .models import ContactCache, LineageTrackingResult
-from .lineage_plots import plot_whole_system_background, plot_lineage_graph, plot_lineage_fate
+from .lineage_plots import (
+    CLASS_COLORS,
+    CLASS_NAMES,
+    CLASS_ORDER,
+    plot_whole_system_background,
+    plot_lineage_graph,
+    plot_lineage_fate,
+)
+from .plotting_common import (
+    PALETTE,
+    PlotCalibration,
+    apply_frame_xlim,
+    label_panels,
+    new_figure,
+    resolve_plot_calibration,
+    series_style,
+    styled,
+    time_axis,
+)
+
+#: Readable axis labels for the predictor columns of ``build_feature_table``.
+FEATURE_LABELS = {
+    "duration": "Lifetime (frames)",
+    "initial_size": "Size at formation (monomers)",
+    "final_size": "Size at the end (monomers)",
+    "max_size": "Largest size (monomers)",
+    "mean_size": "Mean size (monomers)",
+    "growth_rate": "Growth rate (monomers per frame)",
+    "size_slope": "Size slope (monomers per frame)",
+    "mean_contact_density": "Contact density (fraction of pairs)",
+    "mean_degree": "Contact partners per monomer",
+    "mean_weighted_contacts": "Residue contacts per monomer pair",
+    "mean_rg": "Radius of gyration (Å)",
+    "initial_weighted_contacts": "Residue contacts per pair at formation",
+    "final_weighted_contacts": "Residue contacts per pair at the end",
+    "initial_rg": "Radius of gyration at formation (Å)",
+    "final_rg": "Radius of gyration at the end (Å)",
+    "contact_persistence": "Contact persistence (fraction of frames kept)",
+    "exchange_fraction": "Monomer exchange (fraction replaced)",
+    "mean_smallworld_S": "Small-world index S",
+    "mean_smallworld_C": "Clustering coefficient C",
+    "mean_smallworld_L": "Path length L",
+    "max_commitment": "Highest future commitment",
+    "mean_commitment": "Mean future commitment",
+}
 
 
+def feature_label(column: str) -> str:
+    """Readable axis label for a feature column (the column name if unknown)."""
+    return FEATURE_LABELS.get(column, str(column).replace("_", " ").capitalize())
+
+
+@styled
 def figure_commitment_predictors(
     cache: ContactCache,
     result: LineageTrackingResult,
     *,
     inter_thresh: int,
     predictors: Sequence[str] = ("mean_contact_density", "mean_weighted_contacts", "contact_persistence", "mean_rg"),
-    figsize=(14, 8),
+    figsize=None,
+    calibration: Optional[PlotCalibration | dict] = None,
+    annotate_correlation: bool = True,
 ):
-    """Scatter selected predictors against future commitment score."""
+    """Each predictor against the segment's highest future commitment.
+
+    Commitment is the largest fraction of a segment's monomers that later
+    belong to one target-size oligomer, so 1 means the whole segment ends up in
+    a productive aggregate and 0 that none of it does. Points are drawn
+    semi-transparent because many segments share the same commitment value.
+    With ``annotate_correlation`` each panel shows Spearman's rank correlation
+    with the number of segments it uses. Returns ``(fig, axes, table)``.
+    """
+    cal = resolve_plot_calibration(calibration)
     table = build_feature_table(cache, result, inter_thresh=inter_thresh, include_commitment=True)
     n = len(predictors)
-    ncols = 2
+    ncols = 2 if n > 1 else 1
     nrows = int(np.ceil(n / ncols))
-    fig, axes = plt.subplots(nrows, ncols, figsize=figsize, constrained_layout=True)
+    fig, axes = new_figure(nrows, ncols, width="double" if ncols > 1 else "single",
+                           height=2.3 * nrows, figsize=figsize, calibration=cal)
     axes = np.atleast_1d(axes).ravel()
     for ax, pred in zip(axes, predictors):
         if pred not in table.columns:
-            ax.axis("off")
-            ax.text(0.5, 0.5, f"Missing predictor: {pred}", ha="center", va="center")
+            ax.set_axis_off()
+            ax.text(0.5, 0.5, f"No column '{pred}' in the feature table", ha="center", va="center",
+                    transform=ax.transAxes, fontsize=7)
             continue
-        ax.scatter(table[pred], table["max_commitment"], alpha=0.75)
-        ax.set_xlabel(pred)
-        ax.set_ylabel("Future commitment")
-        ax.set_title(f"{pred} vs future productive fate")
-        ax.grid(alpha=0.3)
+        x = pd.to_numeric(table[pred], errors="coerce").to_numpy(dtype=float)
+        y = pd.to_numeric(table["max_commitment"], errors="coerce").to_numpy(dtype=float)
+        ok = np.isfinite(x) & np.isfinite(y)
+        ax.scatter(x[ok], y[ok], s=6, alpha=0.45, color=PALETTE["blue"], linewidths=0, rasterized=ok.sum() > 2000)
+        ax.set_xlabel(feature_label(pred))
+        ax.set_ylabel("Highest future commitment")
+        ax.set_ylim(-0.03, 1.03)
+        if annotate_correlation and ok.sum() >= 3:
+            ax.text(0.98, 0.04, f"$r_s$ = {_spearman(x[ok], y[ok]):.2f}, n = {int(ok.sum())}",
+                    transform=ax.transAxes, ha="right", va="bottom", fontsize=6)
     for ax in axes[n:]:
-        ax.axis("off")
+        ax.set_axis_off()
+    if n > 1:
+        label_panels(axes[:n])
     return fig, axes, table
 
 
+def _spearman(x: np.ndarray, y: np.ndarray) -> float:
+    """Spearman rank correlation (ties averaged); NaN when either side is constant."""
+    rx = pd.Series(x).rank().to_numpy()
+    ry = pd.Series(y).rank().to_numpy()
+    if np.std(rx) == 0 or np.std(ry) == 0:
+        return float("nan")
+    return float(np.corrcoef(rx, ry)[0, 1])
+
+
+@styled
 def figure_llps_coupling(
     cache: ContactCache,
     result: LineageTrackingResult,
@@ -66,9 +148,10 @@ def figure_llps_coupling(
     dense_quantile: float = 0.85,
     dense_threshold: Optional[float] = None,
     smoothing_length: Optional[float] = None,
-    figsize=(12, 5),
+    figsize=None,
+    calibration: Optional[PlotCalibration | dict] = None,
 ):
-    """Plot dense-phase fraction and lineage dense-phase exposure by fate.
+    """Dense-phase fraction over time, and dense-phase exposure by lineage fate.
 
     Both panels use ONE :class:`~oligomer_analysis.llps.DensePhaseCalibration`.
     They used to disagree: the left panel used a run-level threshold calibrated
@@ -77,74 +160,113 @@ def figure_llps_coupling(
     distributions of 1.0.
 
     Pass ``dense_threshold`` to fix the cut absolutely, which is what comparing
-    runs requires.
+    runs requires. Panel (b) shows each lineage as a point beside its box, so a
+    class with few lineages cannot look like a distribution. Returns
+    ``(fig, axes, dense_ts, lineage_dense)``.
     """
-    calibration = calibrate_dense_phase(
+    cal = resolve_plot_calibration(calibration)
+    calibration_dense = calibrate_dense_phase(
         cache, grid_shape=grid_shape, dense_quantile=dense_quantile,
         dense_threshold=dense_threshold, smoothing_length=smoothing_length,
     )
-    dense_ts = dense_phase_fraction_timeseries(cache, calibration=calibration)
-    lineage_dense = lineage_dense_phase_table(cache, result, calibration=calibration)
+    dense_ts = dense_phase_fraction_timeseries(cache, calibration=calibration_dense)
+    lineage_dense = lineage_dense_phase_table(cache, result, calibration=calibration_dense)
     class_map = {lin.lineage_id: lin.classification for lin in result.lineages}
     lineage_dense["classification"] = lineage_dense["lineage_id"].map(class_map).fillna("uncertain")
 
-    fig, axes = plt.subplots(1, 2, figsize=figsize, constrained_layout=True)
-    axes[0].plot(dense_ts["frame"], dense_ts["dense_fraction"], marker="o")
-    axes[0].set_title("Dense-phase fraction over time")
-    axes[0].set_xlabel("Frame")
-    axes[0].set_ylabel("Fraction of chains in dense cells")
-    axes[0].grid(alpha=0.3)
+    fig, axes = new_figure(1, 2, width="double", height=2.5, figsize=figsize, calibration=cal)
+    x, xlabel = time_axis(dense_ts["frame"].to_numpy(), cal)
+    axes[0].plot(x, dense_ts["dense_fraction"], color=PALETTE["blue"], **series_style(len(x), cal))
+    axes[0].set_xlabel(xlabel)
+    axes[0].set_ylabel("Chains in dense cells (fraction)")
+    axes[0].set_ylim(0, 1.0)
+    apply_frame_xlim(axes[0], cal)
 
-    order = ["on-pathway", "uncertain", "off-pathway"]
-    data = [lineage_dense.loc[lineage_dense["classification"] == cls, "mean_dense_fraction_of_members"].dropna().values for cls in order]
-    # matplotlib 3.9 renamed ``labels`` to ``tick_labels`` and 3.11 removed the old name.
-    try:
-        axes[1].boxplot(data, tick_labels=order, showfliers=True)
-    except TypeError:
-        axes[1].boxplot(data, labels=order, showfliers=True)
-    axes[1].set_title("Dense-phase exposure by lineage fate")
-    axes[1].set_ylabel("Mean dense fraction of members")
-    axes[1].tick_params(axis="x", rotation=20)
-    axes[1].grid(axis="y", alpha=0.3)
+    # Always all three classes, in a fixed order, so panels from different runs
+    # can be compared; a class with no lineage shows an empty slot and n = 0.
+    order = list(CLASS_ORDER)
+    data = [lineage_dense.loc[lineage_dense["classification"] == cls, "mean_dense_fraction_of_members"].dropna().to_numpy()
+            for cls in order]
+    ax = axes[1]
+    if any(len(d) for d in data):
+        positions = np.arange(len(order)) + 1
+        # matplotlib 3.9 renamed ``labels`` to ``tick_labels`` and 3.11 removed the old name.
+        box_kw = dict(positions=positions, widths=0.5, showfliers=False,
+                      medianprops=dict(color=PALETTE["black"], linewidth=1.0),
+                      boxprops=dict(linewidth=0.6), whiskerprops=dict(linewidth=0.6), capprops=dict(linewidth=0.6))
+        try:
+            ax.boxplot(data, tick_labels=[CLASS_NAMES[c] for c in order], **box_kw)
+        except TypeError:
+            ax.boxplot(data, labels=[CLASS_NAMES[c] for c in order], **box_kw)
+        rng = np.random.default_rng(0)
+        for pos, cls, values in zip(positions, order, data):
+            if len(values):
+                jitter = rng.uniform(-0.12, 0.12, size=len(values))
+                ax.scatter(pos + jitter, values, s=5, alpha=0.6, linewidths=0, color=CLASS_COLORS[cls], zorder=3)
+            ax.text(pos, 1.02, f"n = {len(values)}", ha="center", va="bottom", fontsize=6,
+                    transform=ax.get_xaxis_transform())
+    else:
+        ax.set_axis_off()
+        ax.text(0.5, 0.5, "No lineage dense-phase data", ha="center", va="center", transform=ax.transAxes, fontsize=7)
+    ax.set_ylabel("Members in dense cells (mean fraction)")
+    ax.set_xlabel("Lineage fate")
+    label_panels(axes)
     return fig, axes, dense_ts, lineage_dense
 
 
+@styled
 def figure_contact_hotspots(
     cache: ContactCache,
     result: LineageTrackingResult,
     *,
     inter_thresh: int,
     top_n: int = 20,
-    figsize=(9, 6),
+    figsize=None,
+    calibration: Optional[PlotCalibration | dict] = None,
 ):
-    """Bar plot of segment-pair contacts enriched in on-pathway lineages."""
+    """Monomer pairs whose contact is most enriched in on-pathway lineages.
+
+    The bar is log2 of the ratio of the pair's contact frequency inside
+    on-pathway lineages to its frequency inside off-pathway ones, so 1 means
+    twice as frequent. Returns ``(fig, ax, table)``.
+    """
+    cal = resolve_plot_calibration(calibration)
     top = rank_contact_hotspots(cache, result, inter_thresh=inter_thresh, top_n=top_n)
-    fig, ax = plt.subplots(figsize=figsize, constrained_layout=True)
+    n = len(top)
+    fig, ax = new_figure(width="single", height=float(np.clip(0.9 + 0.13 * max(n, 1), 1.6, 8.0)),
+                         figsize=figsize, calibration=cal)
     if top.empty:
-        ax.axis("off")
-        ax.text(0.5, 0.5, "No contact hotspots available", ha="center", va="center")
+        ax.set_axis_off()
+        ax.text(0.5, 0.5, "No contact hotspots available", ha="center", va="center", transform=ax.transAxes, fontsize=7)
         return fig, ax, top
-    labels = [f"{int(r.seg_i)}-{int(r.seg_j)}" for _, r in top.iterrows()]
-    ax.barh(labels[::-1], top["log2_enrichment_on_vs_off"].values[::-1])
-    ax.set_xlabel("log2 enrichment: on-pathway / off-pathway")
-    ax.set_title("On-pathway contact hotspot enrichment")
-    ax.grid(axis="x", alpha=0.3)
+    labels = [f"{int(r.seg_i)}-{int(r.seg_j)}" for _, r in top.iterrows()][::-1]
+    values = top["log2_enrichment_on_vs_off"].to_numpy(dtype=float)[::-1]
+    colors = [PALETTE["bluish_green"] if v >= 0 else PALETTE["vermillion"] for v in values]
+    ax.barh(np.arange(len(labels)), values, color=colors, height=0.75)
+    ax.set_yticks(np.arange(len(labels)))
+    ax.set_yticklabels(labels, fontsize=6)
+    ax.axvline(0.0, color=PALETTE["dark_grey"], linewidth=0.6)
+    ax.set_xlabel("On/off-pathway enrichment ($\\log_2$)")
+    ax.set_ylabel("Monomer pair")
+    ax.set_ylim(-0.6, len(labels) - 0.4)
     return fig, ax, top
 
 
 def figure_system_overview(cache: ContactCache, result: LineageTrackingResult, **kwargs):
-    """Thin publication alias for the calibrated whole-system background plot."""
+    """Whole-system background figure; see :func:`plot_whole_system_background`."""
     return plot_whole_system_background(cache, result, **kwargs)
 
 
 def figure_lineage_overview(result: LineageTrackingResult, **kwargs):
-    """Return lineage graph and lineage fate plot as a paired overview."""
+    """Lineage graph and fate plot as a pair: ``((fig1, ax1), (fig2, ax2))``."""
     fig1, ax1 = plot_lineage_graph(result, **kwargs)
     fig2, ax2 = plot_lineage_fate(result, **kwargs)
     return (fig1, ax1), (fig2, ax2)
 
 
 __all__ = [
+    "FEATURE_LABELS",
+    "feature_label",
     "figure_commitment_predictors",
     "figure_llps_coupling",
     "figure_contact_hotspots",

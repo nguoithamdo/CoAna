@@ -142,51 +142,64 @@ def _img(b64: str, caption: str, alt: str) -> str:
 # Individual figures
 # --------------------------------------------------------------------------- #
 
-def _fig_free_bound(cache: ContactCache) -> str:
+def _time(frames, calibration=None):
+    """``(x, label)`` for a report time axis; frames unless a time step is set."""
+    from .plotting_common import time_axis
+
+    return time_axis(frames, calibration)
+
+
+def _fig_free_bound(cache: ContactCache, calibration=None) -> str:
     fig = _new_fig()
     ax = fig.add_subplot(111)
-    x = cache.frames
+    x, xlabel = _time(cache.frames, calibration)
     ax.plot(x, cache.n_bound, color=_C["blue"], linewidth=2, label="Bound monomers")
     ax.plot(x, cache.n_free, color=_C["orange"], linewidth=2, label="Free monomers")
-    _style_ax(ax, xlabel="Frame", ylabel="Monomer count")
+    ax.set_ylim(bottom=0)
+    _style_ax(ax, xlabel=xlabel, ylabel="Monomers")
     _legend(ax)
     return _fig_b64(fig)
 
 
-def _fig_bound_fraction(cache: ContactCache) -> str:
+def _fig_bound_fraction(cache: ContactCache, calibration=None) -> str:
     fig = _new_fig(height=2.9)
     ax = fig.add_subplot(111)
     total = cache.n_bound.astype(float) + cache.n_free.astype(float)
     total[total == 0] = np.nan
     frac = cache.n_bound / total
-    ax.plot(cache.frames, frac, color=_C["blue"], linewidth=2)
-    ax.fill_between(cache.frames, 0, frac, color=_C["blue"], alpha=0.10, linewidth=0)
+    x, xlabel = _time(cache.frames, calibration)
+    ax.plot(x, frac, color=_C["blue"], linewidth=2)
+    ax.fill_between(x, 0, frac, color=_C["blue"], alpha=0.10, linewidth=0)
     ax.set_ylim(0, 1.02)
-    _style_ax(ax, xlabel="Frame", ylabel="Bound fraction")
+    _style_ax(ax, xlabel=xlabel, ylabel="Fraction of monomers bound")
     return _fig_b64(fig)
 
 
-def _fig_contacts(cache: ContactCache) -> str:
+def _fig_contacts(cache: ContactCache, calibration=None) -> str:
     fig = _new_fig()
     ax = fig.add_subplot(111)
-    ax.plot(cache.frames, cache.ntotal, color=_C["blue"], linewidth=2, label="Total contacts")
-    ax.plot(cache.frames, cache.ninter, color=_C["orange"], linewidth=2, label="Inter-monomer contacts")
-    _style_ax(ax, xlabel="Frame", ylabel="Residue-pair contacts")
+    x, xlabel = _time(cache.frames, calibration)
+    ax.plot(x, cache.ntotal, color=_C["blue"], linewidth=2, label="All contacts")
+    ax.plot(x, cache.ninter, color=_C["orange"], linewidth=2, label="Inter-monomer contacts")
+    ax.set_ylim(bottom=0)
+    _style_ax(ax, xlabel=xlabel, ylabel="Residue contacts")
     _legend(ax)
     return _fig_b64(fig)
 
 
-def _fig_cluster_panels(df_system: pd.DataFrame) -> str:
+def _fig_cluster_panels(df_system: pd.DataFrame, calibration=None) -> str:
     fig = _new_fig(height=3.0)
     panels = [
-        ("n_clusters", "Oligomer count (size ≥ 2)"),
-        ("largest_cluster", "Largest oligomer size"),
-        ("mean_cluster_size", "Mean oligomer size"),
+        ("n_clusters", "Oligomers (≥ 2 monomers)"),
+        ("largest_cluster", "Largest oligomer (monomers)"),
+        ("mean_cluster_size", "Mean oligomer size (monomers)"),
     ]
+    x, xlabel = _time(df_system["frame"].to_numpy(), calibration)
     for i, (col, label) in enumerate(panels, start=1):
         ax = fig.add_subplot(1, 3, i)
-        ax.plot(df_system["frame"], df_system[col], color=_C["blue"], linewidth=1.8)
-        _style_ax(ax, xlabel="Frame", ylabel=label)
+        ax.plot(x, df_system[col], color=_C["blue"], linewidth=1.8)
+        ax.set_ylim(bottom=0)
+        _style_ax(ax, xlabel=xlabel, ylabel=label)
     return _fig_b64(fig)
 
 
@@ -199,11 +212,11 @@ def _fig_size_histogram(frames_clusters: List[List[frozenset]]) -> str:
         bins = np.arange(1.5, top + 1.5 + 1)
         ax.hist(sizes, bins=bins, color=_C["blue"], edgecolor=_C["surface"], linewidth=0.8)
         ax.set_yscale("log")
-    _style_ax(ax, xlabel="Oligomer size (monomers)", ylabel="Occurrences (all frames, log)")
+    _style_ax(ax, xlabel="Oligomer size (monomers)", ylabel="Oligomers seen (all frames)")
     return _fig_b64(fig)
 
 
-def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.ndarray) -> str:
+def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.ndarray, calibration=None) -> str:
     max_size = max(
         (len(c) for clusters in frames_clusters for c in clusters), default=1
     )
@@ -221,13 +234,13 @@ def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.nd
         origin="lower",
         cmap=_blues_cmap(),
         interpolation="nearest",
-        extent=(float(frames[0]), float(frames[-1]), 1.5, max_size + 0.5),
+        extent=(float(_time(frames, calibration)[0][0]), float(_time(frames, calibration)[0][-1]), 1.5, max_size + 0.5),
     )
     cb = fig.colorbar(im, ax=ax, shrink=0.9)
-    cb.set_label("Clusters of this size", color=_C["ink2"], fontsize=9)
+    cb.set_label("Oligomers of this size", color=_C["ink2"], fontsize=9)
     cb.ax.tick_params(colors=_C["muted"], labelsize=8)
     cb.outline.set_edgecolor(_C["baseline"])
-    _style_ax(ax, xlabel="Frame", ylabel="Oligomer size")
+    _style_ax(ax, xlabel=_time(frames, calibration)[1], ylabel="Oligomer size (monomers)")
     ax.grid(False)
     return _fig_b64(fig)
 
@@ -243,6 +256,7 @@ def _fig_contact_maps(cache: ContactCache) -> str:
         ax = fig.add_subplot(1, 2, i)
         im = ax.imshow(mat, cmap=_blues_cmap(), interpolation="nearest", origin="lower")
         cb = fig.colorbar(im, ax=ax, shrink=0.85)
+        cb.set_label("Residue contacts", color=_C["ink2"], fontsize=9)
         cb.ax.tick_params(colors=_C["muted"], labelsize=8)
         cb.outline.set_edgecolor(_C["baseline"])
         ax.set_title(label, color=_C["ink2"], fontsize=10)
@@ -260,11 +274,9 @@ def _fig_lineage_classes(result: LineageTrackingResult) -> str:
         lab for lab in counts if lab not in order
     ]
     values = [counts[lab] for lab in labels]
-    colors = {
-        "on-pathway": _C["blue"],
-        "off-pathway": _C["orange"],
-        "uncertain": _C["muted"],
-    }
+    from .plotting_common import CLASS_COLORS
+
+    colors = dict(CLASS_COLORS)
     fig = _new_fig(height=2.8, width=6.0)
     ax = fig.add_subplot(111)
     bars = ax.bar(
@@ -278,8 +290,8 @@ def _fig_lineage_classes(result: LineageTrackingResult) -> str:
             ha="center", va="bottom", color=_C["ink2"], fontsize=10,
         )
     ax.set_xticks(range(len(labels)))
-    ax.set_xticklabels([lab.replace("_", " ") for lab in labels], color=_C["ink2"])
-    _style_ax(ax, ylabel="Lineages")
+    ax.set_xticklabels([lab.replace("-", "-\n").replace("_", " ") for lab in labels], color=_C["ink2"])
+    _style_ax(ax, xlabel="Lineage fate", ylabel="Lineages")
     return _fig_b64(fig)
 
 
@@ -613,12 +625,12 @@ def generate_html_report(
     # ---- figures ------------------------------------------------------------
     if verbose:
         print("  rendering figures ...", flush=True)
-    fig_free_bound = _fig_free_bound(cache)
-    fig_bound_frac = _fig_bound_fraction(cache)
-    fig_contacts = _fig_contacts(cache)
-    fig_clusters = _fig_cluster_panels(df_system)
+    fig_free_bound = _fig_free_bound(cache, calibration)
+    fig_bound_frac = _fig_bound_fraction(cache, calibration)
+    fig_contacts = _fig_contacts(cache, calibration)
+    fig_clusters = _fig_cluster_panels(df_system, calibration)
     fig_hist = _fig_size_histogram(frames_clusters_full)
-    fig_heat = _fig_size_time_heatmap(frames_clusters_full, cache.frames)
+    fig_heat = _fig_size_time_heatmap(frames_clusters_full, cache.frames, calibration)
     fig_cmaps = _fig_contact_maps(cache)
     fig_classes = _fig_lineage_classes(lineage_result) if lineage_result else None
     pkg_figs = (

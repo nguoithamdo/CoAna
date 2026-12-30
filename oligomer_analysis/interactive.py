@@ -235,14 +235,22 @@ def plot_lineage_temporal_network(
     figure_height: int = 900,
     node_size_min: float = 8.0,
     node_size_max: float = 26.0,
+    calibration=None,
 ):
     """Structured interactive temporal lineage network.
 
-    x-axis is frame; y-axis is lineage or class lane.  Nodes are oligomer
+    x-axis is time; y-axis is lineage or class lane.  Nodes are oligomer
     segments, horizontal bars are segment lifetimes, and edges are split/merge
-    or continuation events.
+    or continuation events.  Colours are the ones the static figures use.
+
+    The x-axis is the frame index; pass ``calibration`` with
+    ``time_per_frame`` only to relabel it (the positions stay frame numbers).
     """
     go = _require_plotly()
+    from .plotting_common import resolve_plot_calibration
+
+    cal = resolve_plot_calibration(calibration)
+    x_axis_title = "Frame" if cal.time_per_frame is None else f"Frame (1 frame = {cal.time_per_frame:g} {cal.time_unit})"
     df_seg, df_event, y_tickvals, y_ticktext, _ = build_temporal_network_dataframe(
         lineage_result,
         lineage_ids=lineage_ids,
@@ -259,12 +267,12 @@ def plot_lineage_temporal_network(
         print("No lineages passed the filter.")
         return None
 
-    class_colors = {"on-pathway": "forestgreen", "off-pathway": "firebrick", "uncertain": "goldenrod"}
-    event_colors = {
-        "continuation": "steelblue", "growth": "seagreen", "shrink": "tomato",
-        "split": "royalblue", "merge": "darkviolet", "split_merge": "darkorange",
-        "rearrangement": "gray", "birth": "dimgray", "death": "black",
-    }
+    # The same colours as the static figures and the HTML report.
+    from .plotting_common import CLASS_COLORS, EVENT_COLORS, PALETTE
+
+    class_colors = dict(CLASS_COLORS)
+    event_colors = dict(EVENT_COLORS)
+    fallback = PALETTE["grey"]
 
     fig = go.Figure()
 
@@ -275,7 +283,7 @@ def plot_lineage_temporal_network(
             y_lines += [r["y"], r["y"], None]
         fig.add_trace(go.Scatter(
             x=x_lines, y=y_lines, mode="lines",
-            line=dict(color=class_colors.get(cls, "gray"), width=5),
+            line=dict(color=class_colors.get(cls, fallback), width=5),
             opacity=0.28, hoverinfo="skip", showlegend=False, name=f"{cls} lifetime",
         ))
 
@@ -287,14 +295,14 @@ def plot_lineage_temporal_network(
                 ys += [r["y0"], r["y1"], None]
             fig.add_trace(go.Scatter(
                 x=xs, y=ys, mode="lines",
-                line=dict(color=event_colors.get(ev_type, "gray"), width=2),
+                line=dict(color=event_colors.get(ev_type, fallback), width=2),
                 opacity=0.75, hoverinfo="skip", name=f"event: {ev_type}",
             ))
         if show_event_labels:
             for ev_type, sub in df_event.groupby("event_type"):
                 fig.add_trace(go.Scatter(
                     x=sub["xm"], y=sub["ym"], mode="markers",
-                    marker=dict(size=8, color=event_colors.get(ev_type, "gray"), symbol="diamond",
+                    marker=dict(size=8, color=event_colors.get(ev_type, fallback), symbol="diamond",
                                 line=dict(color="black", width=0.5)),
                     customdata=np.stack([
                         sub["event_id"], sub["event_type"], sub["frame_number"],
@@ -328,7 +336,7 @@ def plot_lineage_temporal_network(
         fig.add_trace(go.Scatter(
             x=sub["x"], y=sub["y"], mode="markers+text" if show_segment_labels else "markers",
             text=text_vals, textposition="top center",
-            marker=dict(size=sub["node_size"], color=class_colors.get(cls, "gray"),
+            marker=dict(size=sub["node_size"], color=class_colors.get(cls, fallback),
                         opacity=opacity, line=dict(color="black", width=1)),
             customdata=np.stack([
                 sub["segment_id"], sub["lineage_id"], sub["class_label"],
@@ -360,7 +368,7 @@ def plot_lineage_temporal_network(
         title=title, width=figure_width, height=figure_height, template="plotly_white",
         hovermode="closest",
         showlegend=bool(show_legend),
-        xaxis=dict(title="Frame", showgrid=True, zeroline=False),
+        xaxis=dict(title=x_axis_title, showgrid=True, zeroline=False),
         yaxis=dict(
             title="Lineage lane" if y_mode == "lineage" else "Class / lineage lane",
             tickmode="array", tickvals=y_tickvals, ticktext=y_ticktext, automargin=True,

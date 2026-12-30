@@ -11,13 +11,15 @@ This module implements the four core figure classes for protein aggregation:
 3. fate plot showing lineage size vs time
 4. deep-dive dashboards for representative on- and off-pathway lineages
 
-All major size-bearing plots accept ``calibration`` so the same code works for
-small oligomers and large assemblies up to ~100 monomers or more.
+All figures use the CoAna house style (:mod:`oligomer_analysis.plotting_common`):
+journal column widths, 7-8 pt text, colour-blind-safe colours and, when the
+calibration gives ``time_per_frame``, a time axis in physical units. All
+size-bearing plots accept ``calibration`` so the same code works for small
+oligomers and large assemblies up to ~100 monomers or more.
 """
 
 from typing import Optional
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 from .lineage import representative_pathways_for_lineages
@@ -27,30 +29,70 @@ from .system_analysis import build_system_summary_dataframe
 from .plotting_common import (
     CLASS_COLORS,
     EVENT_COLORS,
+    PALETTE,
     PlotCalibration,
     calibrate_contact_axis,
     calibrate_size_axis,
+    apply_frame_xlim,
+    declutter_texts,
+    integer_axis,
+    label_panels,
+    legend_enabled,
+    new_figure,
     resolve_plot_calibration,
     scale_node_sizes,
-    legend_enabled,
+    series_style,
+    styled,
+    time_axis,
 )
 
+CLASS_ORDER = ("on-pathway", "off-pathway", "uncertain")
+CLASS_NAMES = {"on-pathway": "On-pathway", "off-pathway": "Off-pathway", "uncertain": "Uncertain"}
+EVENT_NAMES = {
+    "split": "Split",
+    "merge": "Merge",
+    "split_merge": "Split and merge",
+    "rearrangement": "Rearrangement",
+    "growth": "Growth",
+    "shrink": "Shrinkage",
+    "death": "Dissolution",
+    "birth": "Birth",
+    "continuation": "Continuation",
+}
 
+
+def _frame_step(frames) -> int:
+    """Spacing of consecutive analysed frames (1 unless the cache was strided)."""
+    if len(frames) > 1:
+        diffs = np.diff(np.asarray(frames, dtype=float))
+        diffs = diffs[diffs > 0]
+        if diffs.size:
+            return int(np.min(diffs))
+    return 1
+
+
+@styled
 def plot_whole_system_background(
     cache: ContactCache,
     result: LineageTrackingResult,
     *,
-    figsize=(15, 8),
+    figsize=None,
     calibration: Optional[PlotCalibration | dict] = None,
     max_oligomer_size: Optional[int] = None,
     size_tick_step: Optional[int] = None,
     size_scale: Optional[str] = None,
     show_legend: Optional[bool] = None,
 ):
-    """Six-panel whole-system background dashboard.
+    """Six-panel whole-system background figure (double column).
+
+    Panels: (a) number of oligomers of two or more monomers, (b) largest and
+    (c) mean oligomer size, (d) inter-monomer and total contacts, (e) free and
+    bound monomers, (f) fraction of monomers bound. Returns
+    ``(fig, axes, df_system)``.
 
     Use ``calibration=PlotCalibration(max_oligomer_size=100,
-    size_tick_step=10)`` when large aggregates appear.
+    size_tick_step=10)`` when large aggregates appear, and
+    ``time_per_frame=...`` for a time axis in physical units.
     """
     cal = resolve_plot_calibration(
         calibration,
@@ -63,86 +105,59 @@ def plot_whole_system_background(
     total_col = 'ntotal_contacts' if 'ntotal_contacts' in df_system.columns else 'total_contacts'
 
     observed_max = float(max(df_system['largest_cluster'].max(), df_system['mean_cluster_size'].max())) if len(df_system) else None
+    x, xlabel = time_axis(df_system['frame'].to_numpy(), cal)
+    line = series_style(len(x), cal)
+    step = dict(line, drawstyle='steps-post')
 
-    fig, axes = plt.subplots(2, 3, figsize=figsize, constrained_layout=True)
+    fig, axes = new_figure(2, 3, width='double', height=4.2, figsize=figsize, calibration=cal)
+    show = legend_enabled(cal, show_legend)
 
-    axes[0, 0].plot(df_system['frame'], df_system['n_clusters'], marker='o', markersize=cal.marker_size, linewidth=cal.line_width)
-    axes[0, 0].set_title('Number of oligomeric clusters vs frame (size ≥ 2)')
-    axes[0, 0].set_xlabel('Frame')
-    axes[0, 0].set_ylabel('n_clusters')
-    if cal.frame_xlim is not None:
-        axes[0, 0].set_xlim(*cal.frame_xlim)
-    axes[0, 0].grid(alpha=0.3)
+    ax = axes[0, 0]
+    ax.plot(x, df_system['n_clusters'], color=PALETTE['blue'], **step)
+    ax.set_ylabel('Oligomers (≥ 2 monomers)')
+    ax.set_ylim(bottom=0)
+    integer_axis(ax, 'y')
 
-    axes[0, 1].plot(df_system['frame'], df_system['largest_cluster'], marker='o', markersize=cal.marker_size, linewidth=cal.line_width)
-    axes[0, 1].set_title('Largest oligomer size vs frame')
-    axes[0, 1].set_xlabel('Frame')
-    calibrate_size_axis(axes[0, 1], cal, observed_max=observed_max, ylabel='Largest size')
-    axes[0, 1].grid(alpha=0.3)
+    ax = axes[0, 1]
+    ax.plot(x, df_system['largest_cluster'], color=PALETTE['blue'], **step)
+    calibrate_size_axis(ax, cal, observed_max=observed_max, ylabel='Largest oligomer (monomers)')
 
-    axes[0, 2].plot(df_system['frame'], df_system['mean_cluster_size'], marker='o', markersize=cal.marker_size, linewidth=cal.line_width)
-    axes[0, 2].set_title('Mean oligomer size vs frame (size ≥ 2)')
-    axes[0, 2].set_xlabel('Frame')
-    calibrate_size_axis(axes[0, 2], cal, observed_max=observed_max, ylabel='Mean size')
-    axes[0, 2].grid(alpha=0.3)
+    ax = axes[0, 2]
+    ax.plot(x, df_system['mean_cluster_size'], color=PALETTE['blue'], **step)
+    calibrate_size_axis(ax, cal, observed_max=observed_max, ylabel='Mean oligomer size (monomers)')
 
-    axes[1, 0].plot(df_system['frame'], df_system[inter_col], marker='o', markersize=cal.marker_size, linewidth=cal.line_width, label='inter')
-    axes[1, 0].plot(df_system['frame'], df_system[total_col], marker='o', markersize=cal.marker_size, linewidth=cal.line_width, label='total')
-    axes[1, 0].set_title('System contact counts')
-    axes[1, 0].set_xlabel('Frame')
-    calibrate_contact_axis(axes[1, 0], cal, ylabel='Contacts')
-    if legend_enabled(cal, show_legend):
-        axes[1, 0].legend()
-    axes[1, 0].grid(alpha=0.3)
+    ax = axes[1, 0]
+    ax.plot(x, df_system[total_col], color=PALETTE['grey'], label='All contacts', **line)
+    ax.plot(x, df_system[inter_col], color=PALETTE['blue'], label='Inter-monomer', **line)
+    calibrate_contact_axis(ax, cal, ylabel='Residue contacts')
+    ax.set_ylim(bottom=0)
+    if show:
+        ax.legend(loc='center right')
 
-    axes[1, 1].plot(df_system['frame'], df_system['n_free_monomers'], marker='o', markersize=cal.marker_size, linewidth=cal.line_width, label='free')
-    axes[1, 1].plot(df_system['frame'], df_system['n_bound_monomers'], marker='o', markersize=cal.marker_size, linewidth=cal.line_width, label='bound')
-    axes[1, 1].set_title('Free vs bound monomers')
-    axes[1, 1].set_xlabel('Frame')
-    axes[1, 1].set_ylabel('Count')
-    if cal.frame_xlim is not None:
-        axes[1, 1].set_xlim(*cal.frame_xlim)
-    if legend_enabled(cal, show_legend):
-        axes[1, 1].legend()
-    axes[1, 1].grid(alpha=0.3)
+    ax = axes[1, 1]
+    ax.plot(x, df_system['n_bound_monomers'], color=PALETTE['blue'], label='Bound', **step)
+    ax.plot(x, df_system['n_free_monomers'], color=PALETTE['vermillion'], label='Free', **step)
+    ax.set_ylabel('Monomers')
+    ax.set_ylim(bottom=0)
+    integer_axis(ax, 'y')
+    if show:
+        ax.legend(loc='center right')
 
     denom = (df_system['n_bound_monomers'] + df_system['n_free_monomers']).replace(0, np.nan)
     bound_fraction = df_system['n_bound_monomers'] / denom
-    axes[1, 2].plot(df_system['frame'], bound_fraction, marker='o', markersize=cal.marker_size, linewidth=cal.line_width)
-    axes[1, 2].set_title('Bound monomer fraction')
-    axes[1, 2].set_xlabel('Frame')
-    axes[1, 2].set_ylabel('Fraction bound')
-    axes[1, 2].set_ylim(0, 1.05)
-    if cal.frame_xlim is not None:
-        axes[1, 2].set_xlim(*cal.frame_xlim)
-    axes[1, 2].grid(alpha=0.3)
+    ax = axes[1, 2]
+    ax.plot(x, bound_fraction, color=PALETTE['blue'], **step)
+    ax.set_ylabel('Fraction of monomers bound')
+    ax.set_ylim(0, 1.0)
 
+    for ax in axes.flat:
+        ax.set_xlabel(xlabel)
+        apply_frame_xlim(ax, cal)
+    label_panels(axes)
     return fig, axes, df_system
 
 
-def plot_lineage_graph(
-    result: LineageTrackingResult,
-    *,
-    figsize=(11, 8),
-    layout_seed: int = 13,
-    show_labels: bool = True,
-    calibration: Optional[PlotCalibration | dict] = None,
-    node_size_by: str = 'duration',
-    show_legend: Optional[bool] = None,
-):
-    """Graph of segment-level events colored by lineage fate class.
-
-    ``node_size_by`` can be ``duration``, ``max_size``, ``mean_size``, or
-    ``contribution``. Node areas are always bounded by the calibration object.
-    """
-    try:
-        import networkx as nx
-    except ImportError as exc:
-        raise ImportError('plot_lineage_graph requires networkx') from exc
-
-    cal = resolve_plot_calibration(calibration)
-    lin_by_id = {lin.lineage_id: lin for lin in result.lineages}
-
+def _segment_values(result: LineageTrackingResult, node_size_by: str, lin_by_id) -> list:
     raw_values = []
     for seg in result.segments:
         lineage = lin_by_id.get(seg.lineage_id or '')
@@ -156,58 +171,174 @@ def plot_lineage_graph(
             raw_values.append(lineage.contribution_score if lineage else 0.0)
         else:
             raise ValueError("node_size_by must be duration, max_size, mean_size, or contribution")
+    return raw_values
 
-    scaled_sizes = scale_node_sizes(raw_values, cal)
 
-    G = nx.DiGraph()
-    for seg, node_area in zip(result.segments, scaled_sizes):
+def _labelled_segments(values, show_labels, max_labels: int) -> set:
+    """Indices of the segments that get a text label."""
+    if show_labels is False or show_labels is None or len(values) == 0:
+        return set()
+    if show_labels == 'all':
+        return set(range(len(values)))
+    k = int(show_labels) if not isinstance(show_labels, bool) else int(max_labels)
+    if k <= 0:
+        return set()
+    order = np.argsort(-np.asarray(values, dtype=float), kind='stable')
+    return {int(i) for i in order[:k]}
+
+
+def _fate_legend(ax, classes_present, events_present):
+    """One legend, right of the axes: fate classes, then event types."""
+    from matplotlib.lines import Line2D
+
+    handles = [
+        Line2D([0], [0], color=CLASS_COLORS[c], lw=2.0, label=CLASS_NAMES[c])
+        for c in CLASS_ORDER if c in classes_present
+    ]
+    events = [e for e in EVENT_NAMES if e in events_present]
+    if events:
+        handles.append(Line2D([], [], linestyle='none', label=''))
+        handles.append(Line2D([], [], linestyle='none', label='Event'))
+        handles += [
+            Line2D([0], [0], color=EVENT_COLORS.get(e, PALETTE['grey']), lw=1.0, label=EVENT_NAMES[e])
+            for e in events
+        ]
+    if handles:
+        leg = ax.legend(handles=handles, title='Lineage fate', loc='upper left', bbox_to_anchor=(1.01, 1.0))
+        for text in leg.get_texts():
+            if text.get_text() == 'Event':
+                text.set_fontweight('bold')
+        leg.get_title().set_fontweight('bold')
+
+
+@styled
+def plot_lineage_graph(
+    result: LineageTrackingResult,
+    *,
+    figsize=None,
+    layout_seed: int = 13,
+    show_labels=True,
+    calibration: Optional[PlotCalibration | dict] = None,
+    node_size_by: str = 'duration',
+    show_legend: Optional[bool] = None,
+    layout: str = 'time',
+    max_labels: int = 10,
+):
+    """Segments and the split/merge events that link them, coloured by lineage fate.
+
+    ``layout='time'`` (default) draws each segment as a horizontal line from
+    its first to its last frame at its mean size (a small fixed vertical offset
+    separates segments of equal size), and each event as a thin connector from
+    the end of a parent to the start of a child, coloured by event type.
+    ``layout='spring'`` draws the classic node-link graph (CoAna 3.10 and
+    earlier), with node areas bounded by the calibration.
+
+    ``node_size_by`` (``duration``, ``max_size``, ``mean_size`` or
+    ``contribution``) sets line width or node area and decides which segments
+    are labelled: ``show_labels=True`` labels the ``max_labels`` largest,
+    an integer labels that many, ``'all'`` labels every segment and ``False``
+    none. Returns ``(fig, ax)``.
+    """
+    cal = resolve_plot_calibration(calibration)
+    lin_by_id = {lin.lineage_id: lin for lin in result.lineages}
+    raw_values = _segment_values(result, node_size_by, lin_by_id)
+    if layout not in ('time', 'spring'):
+        raise ValueError("layout must be 'time' or 'spring'")
+    labelled = _labelled_segments(raw_values, show_labels, max_labels)
+    seg_class = []
+    for seg in result.segments:
         lineage = lin_by_id.get(seg.lineage_id or '')
-        class_label = lineage.class_label if lineage else 'uncertain'
-        contribution = lineage.contribution_score if lineage else 0.0
-        G.add_node(
-            seg.segment_id,
-            size=float(node_area),
-            color=CLASS_COLORS.get(class_label, 'gray'),
-            label=f"{seg.segment_id}\nsize≈{seg.mean_size:.1f}\nT={seg.duration}\nC={contribution:.2f}",
-        )
+        seg_class.append(lineage.class_label if lineage else 'uncertain')
+    classes_present = set(seg_class)
+    events_present = {ev.event_type for ev in result.events if ev.parent_segment_ids and ev.child_segment_ids}
+    show = legend_enabled(cal, show_legend)
 
-    edge_labels = {}
+    if layout == 'time':
+        fig, ax = new_figure(width='double', height=3.4, figsize=figsize, calibration=cal)
+        rng = np.random.default_rng(layout_seed)
+        jitter = rng.uniform(-0.18, 0.18, size=len(result.segments))
+        ypos = {}
+        values = np.asarray(raw_values, dtype=float)
+        if values.size and np.nanmax(values) > np.nanmin(values):
+            widths = 0.6 + 1.8 * (values - np.nanmin(values)) / (np.nanmax(values) - np.nanmin(values))
+        else:
+            widths = np.full(len(result.segments), 1.0)
+        for k, seg in enumerate(result.segments):
+            ypos[seg.segment_id] = seg.mean_size + jitter[k]
+        seg_by_id = {seg.segment_id: seg for seg in result.segments}
+        for ev in result.events:
+            for parent in ev.parent_segment_ids:
+                for child in ev.child_segment_ids:
+                    ps, cs = seg_by_id.get(parent), seg_by_id.get(child)
+                    if ps is None or cs is None or not ps.frames or not cs.frames:
+                        continue
+                    xs, _ = time_axis([ps.end_frame, cs.start_frame], cal)
+                    ax.plot(xs, [ypos[parent], ypos[child]], color=EVENT_COLORS.get(ev.event_type, PALETTE['grey']),
+                            linewidth=0.5, alpha=0.8, zorder=1, solid_capstyle='butt')
+        order = sorted(range(len(result.segments)), key=lambda i: CLASS_ORDER.index(seg_class[i]) if seg_class[i] in CLASS_ORDER else 3, reverse=True)
+        for k in order:
+            seg = result.segments[k]
+            if not seg.frames:
+                continue
+            xs, _ = time_axis([seg.start_frame, seg.end_frame + _frame_step(seg.frames)], cal)
+            ax.plot(xs, [ypos[seg.segment_id]] * 2, color=CLASS_COLORS.get(seg_class[k], PALETTE['grey']),
+                    linewidth=float(widths[k]), solid_capstyle='butt', zorder=2)
+        texts = []
+        for k in sorted(labelled):
+            seg = result.segments[k]
+            if not seg.frames:
+                continue
+            xs, _ = time_axis([seg.start_frame], cal)
+            texts.append(ax.annotate(seg.segment_id, (xs[0], ypos[seg.segment_id]), xytext=(0, 2),
+                                     textcoords='offset points', fontsize=6, color=PALETTE['dark_grey'],
+                                     ha='left', va='bottom', zorder=3))
+        _, xlabel = time_axis([0], cal)
+        ax.set_xlabel(xlabel)
+        observed_max = max((seg.max_size for seg in result.segments), default=None)
+        calibrate_size_axis(ax, cal, observed_max=observed_max, ylabel='Mean segment size (monomers)')
+        if show:
+            _fate_legend(ax, classes_present, events_present)
+        declutter_texts(ax, texts)
+        return fig, ax
+
+    try:
+        import networkx as nx
+    except ImportError as exc:
+        raise ImportError('plot_lineage_graph requires networkx') from exc
+    scaled_sizes = scale_node_sizes(raw_values, cal)
+    G = nx.DiGraph()
+    for k, (seg, node_area) in enumerate(zip(result.segments, scaled_sizes)):
+        G.add_node(seg.segment_id, size=float(node_area), color=CLASS_COLORS.get(seg_class[k], PALETTE['grey']))
     for ev in result.events:
         for parent in ev.parent_segment_ids:
             for child in ev.child_segment_ids:
                 G.add_edge(parent, child, event_type=ev.event_type)
-                edge_labels[(parent, child)] = ev.event_type
-
-    pos = nx.spring_layout(G, seed=layout_seed)
-    fig, ax = plt.subplots(figsize=figsize, constrained_layout=True)
-    nx.draw_networkx_nodes(
-        G, pos, ax=ax,
-        node_size=[G.nodes[n]['size'] for n in G.nodes],
-        node_color=[G.nodes[n]['color'] for n in G.nodes],
-        alpha=0.9,
-    )
-    edge_colors = [EVENT_COLORS.get(G.edges[e].get('event_type', 'rearrangement'), 'gray') for e in G.edges]
-    nx.draw_networkx_edges(G, pos, ax=ax, arrows=True, arrowstyle='-|>', arrowsize=14, width=1.8, edge_color=edge_colors)
-    if show_labels:
-        nx.draw_networkx_labels(G, pos, ax=ax, labels={n: G.nodes[n]['label'] for n in G.nodes}, font_size=8)
-        nx.draw_networkx_edge_labels(G, pos, ax=ax, edge_labels=edge_labels, font_size=7)
-    if legend_enabled(cal, show_legend):
-        from matplotlib.lines import Line2D
-        class_handles = [
-            Line2D([0], [0], marker='o', color='w', label=cls,
-                   markerfacecolor=color, markeredgecolor='black', markersize=8)
-            for cls, color in CLASS_COLORS.items()
-        ]
-        ax.legend(handles=class_handles, title='Lineage fate', loc='best', fontsize=8, title_fontsize=9)
-    ax.set_title('Aggregation lineage graph (segments linked by split/merge-aware events)')
+    n = max(G.number_of_nodes(), 1)
+    pos = nx.spring_layout(G, seed=layout_seed, k=1.6 / np.sqrt(n), iterations=200)
+    fig, ax = new_figure(width='double', height=5.0, figsize=figsize, calibration=cal)
+    nx.draw_networkx_edges(G, pos, ax=ax, arrows=True, arrowstyle='-|>', arrowsize=5, width=0.5,
+                           edge_color=[EVENT_COLORS.get(G.edges[e].get('event_type', 'rearrangement'), PALETTE['grey']) for e in G.edges],
+                           node_size=[G.nodes[v]['size'] for v in G.nodes])
+    nx.draw_networkx_nodes(G, pos, ax=ax, node_size=[G.nodes[v]['size'] for v in G.nodes],
+                           node_color=[G.nodes[v]['color'] for v in G.nodes], linewidths=0.3, edgecolors='white')
+    if labelled:
+        ids = [result.segments[k].segment_id for k in sorted(labelled)]
+        label_artists = nx.draw_networkx_labels(G, pos, ax=ax, labels={v: v for v in ids}, font_size=6,
+                                                font_color=PALETTE['black'], verticalalignment='bottom')
+    else:
+        label_artists = {}
+    if show:
+        _fate_legend(ax, classes_present, events_present)
     ax.axis('off')
+    declutter_texts(ax, list(label_artists.values()))
     return fig, ax
 
 
+@styled
 def plot_lineage_fate(
     result: LineageTrackingResult,
     *,
-    figsize=(12, 7),
+    figsize=None,
     annotate: bool = False,
     calibration: Optional[PlotCalibration | dict] = None,
     max_oligomer_size: Optional[int] = None,
@@ -215,7 +346,11 @@ def plot_lineage_fate(
     size_scale: Optional[str] = None,
     show_legend: Optional[bool] = None,
 ):
-    """Fate plot: time on x, oligomer size on y, color by lineage class."""
+    """Fate plot: oligomer size of every segment against time, coloured by lineage fate.
+
+    Each segment is a step line of its size per frame. The legend gives the
+    number of lineages in each fate class. Returns ``(fig, ax)``.
+    """
     cal = resolve_plot_calibration(
         calibration,
         max_oligomer_size=max_oligomer_size,
@@ -225,28 +360,44 @@ def plot_lineage_fate(
     seg_by_id = {seg.segment_id: seg for seg in result.segments}
     observed_max = max((seg.max_size for seg in result.segments), default=None)
 
-    fig, ax = plt.subplots(figsize=figsize, constrained_layout=True)
+    fig, ax = new_figure(width='onehalf', height=3.0, figsize=figsize, calibration=cal)
+    counts = {c: 0 for c in CLASS_ORDER}
     for lin in result.lineages:
-        color = CLASS_COLORS.get(lin.class_label, 'gray')
+        counts[lin.class_label] = counts.get(lin.class_label, 0) + 1
+    # Markers only when the whole time axis is short; on long runs they merge
+    # into blobs. Single-frame segments always get a dot, or they vanish.
+    n_axis = len(result.frames_clusters) if result.frames_clusters is not None else 0
+    axis_style = series_style(n_axis, cal)
+    # Draw the most common class first so that rare classes stay visible on top.
+    lineages = sorted(result.lineages, key=lambda lin: -counts.get(lin.class_label, 0))
+    for z, lin in enumerate(lineages):
+        color = CLASS_COLORS.get(lin.class_label, PALETTE['grey'])
         for sid in lin.segment_ids:
             seg = seg_by_id[sid]
-            ax.plot(seg.frames, seg.sizes, marker='o', markersize=cal.marker_size, linewidth=cal.line_width, color=color, alpha=0.85)
-            if annotate and seg.frames:
-                ax.text(seg.frames[0], seg.sizes[0], sid, fontsize=7, color=color)
-    ax.set_title('Lineage fate plot (segment size vs time)')
-    ax.set_xlabel('Frame')
-    calibrate_size_axis(ax, cal, observed_max=observed_max, ylabel='Oligomer size')
+            if not seg.frames:
+                continue
+            xs, _ = time_axis(list(seg.frames) + [seg.frames[-1] + _frame_step(seg.frames)], cal)
+            ys = list(seg.sizes) + [seg.sizes[-1]]
+            kw = dict(axis_style)
+            if seg.duration == 1 and 'marker' not in kw:
+                kw.update(marker='o', markersize=max(1.5, 0.6 * cal.marker_size), markevery=[0])
+            ax.plot(xs, ys, color=color, drawstyle='steps-post', alpha=0.9, solid_capstyle='butt',
+                    zorder=1 + 1.0 / (1 + counts.get(lin.class_label, 0)), **kw)
+            if annotate:
+                ax.annotate(sid, (xs[0], ys[0]), xytext=(0, 2), textcoords='offset points', fontsize=6, color=color)
+    _, xlabel = time_axis([0], cal)
+    ax.set_xlabel(xlabel)
+    calibrate_size_axis(ax, cal, observed_max=observed_max, ylabel='Oligomer size (monomers)')
+    apply_frame_xlim(ax, cal)
     if legend_enabled(cal, show_legend):
         from matplotlib.lines import Line2D
-        present_classes = [lin.class_label for lin in result.lineages]
         handles = [
-            Line2D([0], [0], color=color, lw=2, marker='o', label=cls)
-            for cls, color in CLASS_COLORS.items()
-            if cls in present_classes
+            Line2D([0], [0], color=CLASS_COLORS[c], lw=1.5,
+                   label=f"{CLASS_NAMES[c]} ({counts[c]} lineage{'s' if counts[c] != 1 else ''})")
+            for c in CLASS_ORDER if counts.get(c, 0) > 0
         ]
         if handles:
-            ax.legend(handles=handles, title='Lineage fate', loc='best', fontsize=8, title_fontsize=9)
-    ax.grid(alpha=0.3)
+            ax.legend(handles=handles, title='Lineage fate', loc='upper left')
     return fig, ax
 
 
@@ -267,7 +418,14 @@ def plot_on_off_pathway_dashboards(
     calibration: Optional[PlotCalibration | dict] = None,
     show_legend: Optional[bool] = None,
 ):
-    """Deep-dive dashboards for representative on- and off-pathway lineages."""
+    """Deep-dive dashboards for representative on- and off-pathway lineages.
+
+    Draws :func:`oligomer_analysis.monitor.monitor_oligomer_label` for the
+    representative segment of the highest-contribution on-pathway lineage and
+    of the most persistent off-pathway lineage. Returns a dict with keys
+    ``on_pathway`` and ``off_pathway`` (each present only when such a lineage
+    exists).
+    """
     on_candidates = [lin for lin in result.lineages if lin.class_label == 'on-pathway']
     off_candidates = [lin for lin in result.lineages if lin.class_label == 'off-pathway']
     if on_lineage_id is not None:

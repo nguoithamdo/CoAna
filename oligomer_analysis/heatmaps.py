@@ -18,18 +18,19 @@ def plot_pathway_presence_heatmap_safe(
     label_column: str = "display_label",
     max_pathways: Optional[int] = 80,
     max_frames: Optional[int] = None,
-    figsize: Tuple[float, float] = (16, 12),
+    figsize: Optional[Tuple[float, float]] = None,
     dpi: int = 100,
-    fontsize_y: int = 6,
-    fontsize_x: int = 8,
+    fontsize_y: float = 6,
+    fontsize_x: float = 7,
     show: bool = True,
+    calibration=None,
 ):
     """Plot a memory-safe pathway presence/size heatmap.
 
     This function is designed for large simulations where a naive heatmap can
     create enormous Matplotlib canvases and raise ``MemoryError``. It caps the
-    figure size, optionally limits the number of pathways, optionally downsamples
-    frames, and avoids ``tight_layout()``.
+    figure size, optionally limits the number of pathways and optionally
+    downsamples frames.
 
     Parameters
     ----------
@@ -51,10 +52,16 @@ def plot_pathway_presence_heatmap_safe(
         but this can be visually crowded.
     max_frames
         Optional maximum number of frame columns to show. If exceeded, frames
-        are evenly downsampled.
+        are evenly downsampled (every k-th frame, so at most ``max_frames``).
     figsize, dpi
-        Fixed figure size and resolution. Keep these modest to avoid memory
-        errors.
+        Figure size in inches (default: double column, height growing with the
+        number of pathways up to 9 in) and screen resolution.
+    calibration
+        Optional :class:`PlotCalibration`; ``time_per_frame`` gives a time axis.
+
+    The columns form a regular frame grid from the first to the last frame,
+    so the horizontal axis is proportional to time even when some frames hold
+    no pathway; such frames, like frames where a pathway is absent, are white.
 
     Returns
     -------
@@ -62,6 +69,9 @@ def plot_pathway_presence_heatmap_safe(
     """
     import matplotlib.pyplot as plt
 
+    if df_pathways is None:
+        print("No pathway data available.")
+        return None, None, None, [], []
     df = df_pathways.copy()
     if df.empty:
         print("No pathway data available.")
@@ -92,48 +102,53 @@ def plot_pathway_presence_heatmap_safe(
     keep_labels = set(pathway_stats["label"])
     df = df[df["label"].isin(keep_labels)]
 
-    heatmap_frames = sorted(df["frame"].unique())
-    if max_frames is not None and len(heatmap_frames) > int(max_frames):
-        step_frame = max(1, len(heatmap_frames) // int(max_frames))
-        heatmap_frames = heatmap_frames[::step_frame]
-        df = df[df["frame"].isin(heatmap_frames)]
-
     labels_to_plot = pathway_stats[label_column].astype(str).tolist()
     full_labels_order = pathway_stats["label"].tolist()
-
-    if not labels_to_plot or len(heatmap_frames) == 0:
+    observed = np.unique(df["frame"].to_numpy(dtype=np.int64))
+    if not labels_to_plot or observed.size == 0:
         print("No pathways met the filter.")
         return None, None, None, [], []
 
-    matrix = np.full((len(labels_to_plot), len(heatmap_frames)), np.nan)
-    label_to_i = {lab: i for i, lab in enumerate(full_labels_order)}
-    frame_to_j = {fr: j for j, fr in enumerate(heatmap_frames)}
+    diffs = np.diff(observed)
+    step0 = int(diffs[diffs > 0].min()) if np.any(diffs > 0) else 1
+    grid = np.arange(int(observed[0]), int(observed[-1]) + step0, step0, dtype=np.int64)
+    if max_frames is not None and len(grid) > int(max_frames):
+        stride = int(np.ceil(len(grid) / int(max_frames)))
+        grid = grid[::stride]
+    heatmap_frames = [int(f) for f in grid]
 
-    for _, row in df.iterrows():
-        lab = row["label"]
-        fr = row["frame"]
-        if lab in label_to_i and fr in frame_to_j:
-            matrix[label_to_i[lab], frame_to_j[fr]] = row["size"]
+    matrix = np.full((len(labels_to_plot), len(grid)), np.nan)
+    row_of = {lab: i for i, lab in enumerate(full_labels_order)}
+    col_of = {int(fr): j for j, fr in enumerate(grid)}
+    rows = df["label"].map(row_of)
+    cols = df["frame"].astype(np.int64).map(col_of)
+    ok = rows.notna() & cols.notna()
+    matrix[rows[ok].astype(int).to_numpy(), cols[ok].astype(int).to_numpy()] = df.loc[ok, "size"].to_numpy(dtype=float)
 
-    fig, ax = plt.subplots(figsize=figsize, dpi=dpi)
-    im = ax.imshow(matrix, aspect="auto", origin="lower", interpolation="nearest", resample=False)
-    fig.colorbar(im, ax=ax, label="Pathway size")
+    from .plotting_common import coana_style, new_figure, resolve_plot_calibration, time_axis
 
-    ax.set_yticks(range(len(labels_to_plot)))
-    ax.set_yticklabels(labels_to_plot, fontsize=fontsize_y)
-
-    step = max(1, len(heatmap_frames) // 20)
-    xticks = np.arange(0, len(heatmap_frames), step)
-    ax.set_xticks(xticks)
-    ax.set_xticklabels([heatmap_frames[i] for i in xticks], rotation=90, fontsize=fontsize_x)
-
-    ax.set_xlabel("Frame")
-    ax.set_ylabel("Pathway")
-    ax.set_title(
-        f"Pathway presence / size over time\n"
-        f"showing {len(labels_to_plot)} pathways, {len(heatmap_frames)} frames"
-    )
-    fig.subplots_adjust(left=0.25, right=0.92, bottom=0.18, top=0.88)
+    cal = resolve_plot_calibration(calibration)
+    col_step = int(grid[1] - grid[0]) if len(grid) > 1 else step0
+    x_edges, xlabel = time_axis([grid[0] - 0.5 * col_step, grid[-1] + 0.5 * col_step], cal)
+    n_rows = len(labels_to_plot)
+    with coana_style():
+        size = figsize if figsize is not None else (7.0, float(np.clip(1.4 + 0.11 * n_rows, 2.4, 9.0)))
+        fig, ax = new_figure(figsize=size, dpi=dpi)
+        masked = np.ma.masked_invalid(matrix)
+        im = ax.imshow(masked, aspect="auto", origin="lower", interpolation="nearest", resample=False,
+                       extent=(x_edges[0], x_edges[1], -0.5, n_rows - 0.5), cmap="viridis")
+        cb = fig.colorbar(im, ax=ax, pad=0.01, shrink=0.9)
+        cb.set_label("Oligomer size (monomers)")
+        cb.outline.set_linewidth(0.5)
+        every = max(1, int(np.ceil(n_rows / 60)))
+        ticks = list(range(0, n_rows, every))
+        ax.set_yticks(ticks)
+        ax.set_yticklabels([labels_to_plot[i] for i in ticks], fontsize=fontsize_y)
+        ax.tick_params(axis="x", labelsize=fontsize_x)
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel("Pathway (longest at the bottom)")
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(True)
     if show:
         plt.show()
     return fig, ax, matrix, labels_to_plot, heatmap_frames
