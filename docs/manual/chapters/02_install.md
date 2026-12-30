@@ -2,16 +2,18 @@
 
 ## Requirements
 
-CoAna needs Python 3.10 or newer and runs on Linux, macOS and Windows. The contact engine, CoAnaPure, needs only NumPy; everything else is optional and the commands that need an optional package say so when it is missing.
+CoAna needs Python 3.10 or newer and runs on Linux, macOS and Windows. `pip` brings in everything in the table below except MDAnalysis, so a plain install can run every command in this manual.
 
-| Package | Needed for |
-|---|---|
-| numpy, pandas | everything |
-| matplotlib | every figure, and the HTML report |
-| networkx | contact-network measures, the small-world index, GEXF export |
-| scipy | the statistical tests of `converged` and `survival` |
-| MDAnalysis | the alternative contact engine, and trajectory formats CoAnaPure does not read |
-| plotly | the interactive timeline page |
+| Package | Needed for | Installed with CoAna |
+|---|---|---|
+| numpy, pandas | everything | yes |
+| matplotlib | every figure, and the HTML report | yes |
+| networkx | contact-network measures, the small-world index, GEXF export | yes |
+| scipy | the statistical tests of `converged` and `survival` | yes |
+| plotly | the interactive network pages of the Python interface | yes |
+| MDAnalysis | the alternative contact engine, and trajectory formats CoAnaPure does not read | no (`pip install "coana[mdanalysis]"`) |
+
+The contact engine CoAnaPure itself needs only NumPy, and reads PDB, GRO, TRR and XTC directly. `coana timeline` writes plain HTML and JavaScript and needs nothing beyond CoAna.
 
 ## Installing
 
@@ -19,10 +21,10 @@ CoAna needs Python 3.10 or newer and runs on Linux, macOS and Windows. The conta
 $ pip install coana
 ```
 
-To install the optional extras as well:
+To add the MDAnalysis engine:
 
 ```console
-$ pip install "coana[full]"
+$ pip install "coana[mdanalysis]"
 ```
 
 To work from the source tree:
@@ -30,7 +32,7 @@ To work from the source tree:
 ```console
 $ git clone https://github.com/nguoithamdo/CoAna.git
 $ cd CoAna
-$ pip install -e ".[full]"
+$ pip install -e ".[dev]"
 ```
 
 ## Checking the installation

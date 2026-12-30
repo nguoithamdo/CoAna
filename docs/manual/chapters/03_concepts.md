@@ -4,7 +4,7 @@ Everything CoAna reports rests on six definitions. They are operational, not uni
 
 ## Contact
 
-Two chains are in contact when at least one pair of their beads or atoms is closer than the cutoff. The cutoff is given to `precompute` and written into the cache.
+Two chains are in contact when at least one pair of their residues is closer than the cutoff. By default CoAna measures between residue centres (`--contact-mode residue_cog`); `--contact-mode min_atom` measures between the closest atoms of the two residues instead. Neither rule contains the other: a residue centre can be inside the cutoff while every atom pair is outside it, and the other way round. The cutoff and the mode are given to `precompute` and written into the cache.
 
 CoAna counts contacts at two levels. A **residue contact** is one close pair; the number of them measures how extensive an interface is. A **chain contact** is whether that number reaches the inter-chain threshold `--inter-thresh`, which is what decides whether the two chains belong to the same oligomer. Raising `--inter-thresh` from 1 to, say, 5 ignores glancing touches without recomputing anything, because Stage A stored the counts.
 
@@ -43,7 +43,7 @@ The last two deserve their names. In a dense system, chains are exchanged betwee
 
 A **lineage** is a root and everything that descended from it: the oligomer identities connected by events, taken forward in time. A root is a cluster of the first analysed frame, or an oligomer that was born later.
 
-Lineages branch and rejoin. One segment can belong to more than one lineage if several roots merged into it, which is why the number of lineages and the number of roots are different numbers, and why CoAna reports both.
+A lineage is a connected component of the segment graph, so every segment belongs to exactly one of them. When two roots merge, their segments end up in the *same* lineage; that is why a lineage can have several roots, and why the number of lineages is smaller than the number of roots. CoAna reports both.
 
 ## Fate
 

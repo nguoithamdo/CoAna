@@ -40,6 +40,8 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -82,9 +84,11 @@ _C = {
     "page": "#f9f9f7",
 }
 
+# One ramp for the whole package, ending on the figures' blue. It starts away
+# from white so that a single observation cannot read as an empty cell.
 _SEQ_BLUES = [
-    "#fcfcfb", "#cde2fb", "#b7d3f6", "#9ec5f4", "#86b6ef", "#6da7ec",
-    "#5598e7", "#3987e5", "#2a78d6", "#256abf", "#1c5cab", "#184f95",
+    "#eef4fb", "#cde2fb", "#b7d3f6", "#9ec5f4", "#86b6ef", "#6da7ec",
+    "#5598e7", "#3987e5", _P["blue"], "#256abf", "#1c5cab", "#184f95",
     "#104281", "#0d366b",
 ]
 
@@ -181,12 +185,21 @@ def _fig_bound_fraction(cache: ContactCache, calibration=None) -> str:
 
 
 def _fig_contacts(cache: ContactCache, calibration=None) -> str:
+    from .plotting_common import resolve_plot_calibration
+
+    cal = resolve_plot_calibration(calibration)
     fig = _new_fig()
     ax = fig.add_subplot(111)
     x, xlabel = _time(cache.frames, calibration)
     ax.plot(x, cache.ntotal, color=_C["blue"], linewidth=2, label="All contacts")
     ax.plot(x, cache.ninter, color=_C["orange"], linewidth=2, label="Inter-monomer contacts")
-    ax.set_ylim(bottom=0)
+    # A reader who asked for a log contact axis asked for it everywhere, the
+    # report included.
+    ax.set_yscale(cal.contact_scale)
+    if cal.contact_ylim is not None:
+        ax.set_ylim(*cal.contact_ylim)
+    elif cal.contact_scale == "linear":
+        ax.set_ylim(bottom=0)
     _style_ax(ax, xlabel=xlabel, ylabel="Residue contacts")
     _legend(ax)
     return _fig_b64(fig)
@@ -221,23 +234,52 @@ def _fig_size_histogram(frames_clusters: List[List[frozenset]]) -> str:
     return _fig_b64(fig)
 
 
+def _frame_grid(frames) -> np.ndarray:
+    """A regular frame grid that holds every analysed frame.
+
+    Analysed frames need not be evenly spaced (``--frames 0:40:5`` after a
+    manual subset, two caches joined). Drawing one column per analysed frame
+    would then put frame 3 of ``[0, 3, 5]`` halfway between its neighbours, so
+    the picture would be of the index, not of time.
+    """
+    f = np.asarray(frames, dtype=np.int64).ravel()
+    if f.size <= 1:
+        return f
+    diffs = np.diff(f)
+    positive = diffs[diffs > 0]
+    step = int(math.gcd(*(int(d) for d in positive))) if positive.size > 1 else int(positive[0]) if positive.size else 1
+    step = max(step, 1)
+    return np.arange(int(f[0]), int(f[-1]) + 1, step, dtype=np.int64)
+
+
 def _column_edges(frames, calibration=None):
     """Outer edges of the time columns, so a column is centred on its tick."""
     x, _ = _time(frames, calibration)
     x = np.asarray(x, dtype=float)
     if x.size == 0:
         return (0.0, 1.0)
-    step = float(np.min(np.diff(x))) if x.size > 1 else 1.0
+    if x.size > 1:
+        diffs = np.diff(x)
+        positive = diffs[diffs > 0]
+        step = float(positive.min()) if positive.size else 1.0
+    else:
+        from .plotting_common import resolve_plot_calibration
+
+        step = float(resolve_plot_calibration(calibration).time_per_frame or 1.0)
     return (float(x[0] - 0.5 * step), float(x[-1] + 0.5 * step))
 
 
 def _final_frame_title(cache, calibration=None) -> str:
     """"Final frame (frame 46)", or "(23 ns)" when a time step was given."""
-    x, label = _time([int(cache.frames[-1])], calibration)
-    if label.startswith("Frame"):
-        return f"Final frame (frame {int(cache.frames[-1])})"
-    unit = label.split("(")[-1].rstrip(")")
-    return f"Final frame ({float(x[0]):g} {unit})"
+    from .plotting_common import resolve_plot_calibration
+
+    cal = resolve_plot_calibration(calibration)
+    last = int(cache.frames[-1])
+    if cal.time_per_frame is None:
+        return f"Final frame (frame {last})"
+    # The unit comes from the calibration, not from parsing the axis label: a
+    # unit of its own may hold brackets ("ns (sim)").
+    return f"Final frame ({last * float(cal.time_per_frame):g} {cal.time_unit})"
 
 
 def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.ndarray, calibration=None) -> str:
@@ -251,12 +293,17 @@ def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.nd
         (len(c) for clusters in frames_clusters for c in clusters), default=1
     )
     max_size = max(max_size, 2)
-    occ = np.zeros((max_size - 1, len(frames_clusters)), dtype=float)
+    grid = _frame_grid(frames)
+    index = {int(f): i for i, f in enumerate(grid)}
+    occ = np.zeros((max_size - 1, max(len(grid), 1)), dtype=float)
     for t, clusters in enumerate(frames_clusters):
+        col = index.get(int(frames[t])) if t < len(frames) else None
+        if col is None:
+            continue
         for c in clusters:
             if len(c) >= 2:
-                occ[len(c) - 2, t] += 1
-    _edges = _column_edges(frames, calibration)
+                occ[len(c) - 2, col] += 1
+    _edges = _column_edges(grid, calibration)
     fig = _new_fig(height=3.6)
     ax = fig.add_subplot(111)
     im = ax.imshow(

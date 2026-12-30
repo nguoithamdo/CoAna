@@ -6,7 +6,7 @@
 
 **"needs a cache built with `precompute --contact-classes`."** The residue-pair list is discarded once contacts have been binned to chains, so the chemistry channels cannot be reconstructed from an existing cache. Stage A has to be run again with that flag.
 
-**"needs a cache built with `--hotspot-blocks N`."** The same situation for the residue-block maps.
+**"needs a cache built with `--hotspot-blocks N`."** The same situation for the residue-resolved contact maps: they are accumulated in N equal time blocks while Stage A runs, and cannot be recovered afterwards.
 
 **`converged` exits with status 1.** This is not an error. The run has not reached a steady state by the test's criteria, and the non-zero status lets a sweep flag its own runs. Read the printed Geweke statistic and drift slope.
 
@@ -28,9 +28,9 @@
 
 ## Practical problems
 
-**Stage A is slow.** It is proportional to frames × chains². Use `--frames` with a stride first, check that the analysis says what you expect, then run every frame. `--processes` spreads frames across cores, and `--checkpoint-every` makes a long run resumable.
+**Stage A is slow.** It is proportional to frames × chains². Use `--frames` with a stride first, check that the analysis says what you expect, then run every frame. `--parallel process --n-jobs N` spreads frames across cores, and `--checkpoint-every` makes a long run resumable.
 
-**Stage A runs out of memory.** The cache holds one `nseg × nseg` integer matrix per frame. For many chains and many frames that is large; a stride, a frame range, or splitting the trajectory keeps it in hand. The `--processes` option multiplies the working set by the number of processes.
+**Stage A runs out of memory.** The cache holds one `nseg × nseg` integer matrix per frame. For many chains and many frames that is large; a stride, a frame range, or splitting the trajectory keeps it in hand. Running with `--parallel process --n-jobs N` multiplies the working set by N.
 
 **A command fails on Windows with an encoding error.** CoAna escapes characters a console cannot print, so this should not happen; if it does, the version is older than 3.10.2. `set PYTHONIOENCODING=utf-8` is a workaround in the meantime.
 

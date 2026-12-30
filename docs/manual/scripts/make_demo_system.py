@@ -24,10 +24,17 @@ from typing import List, Sequence, Tuple
 
 import numpy as np
 
-BOX_NM = 16.0
+BOX_NM = 60.0                   # large enough that nothing is ever rescaled
 BEAD_SPACING_NM = 0.45          # along a chain
 CONTACT_GAP_NM = 0.50           # between chains in contact (< 6.5 A cutoff)
-APART_NM = 3.0
+APART_NM = 4.0                  # clear space between two groups (>> the cutoff)
+
+#: Pairs that touch end to end rather than side by side. Only the last bead of
+#: one chain is within the cutoff of the first bead of the other, so the pair is
+#: held by a couple of residue contacts instead of the eight a side-by-side pair
+#: has. A reader can then watch --inter-thresh decide whether it is an oligomer
+#: at all, which is the point of the chapter on the rules.
+WEAK_PAIRS = frozenset({frozenset({10, 11})})
 
 RES_A = ("MET", "ASP", "VAL", "PHE", "LYS", "ALA", "GLU", "TYR")
 RES_B = ("GLY", "SER", "ARG", "TRP")
@@ -59,26 +66,43 @@ def _write_gro(path: Path, frames: Sequence[np.ndarray], resnames: Sequence[str]
 
 def _layout(groups: Sequence[Sequence[int]], n_chains: int, rng: np.random.Generator,
             chain_beads: Sequence[int]) -> List[Tuple[float, float, float]]:
-    """Place every chain: members of a group touch, groups stay far apart."""
+    """Place every chain: members of a group touch, groups stay far apart.
+
+    A group of ``m`` chains is ``(m - 1) * CONTACT_GAP_NM`` wide, so the next
+    group starts past that width plus ``APART_NM``. Advancing by a fixed step
+    instead would push a hexamer into its neighbour, and the contact map would
+    then show a merge the designed history never asked for. Free chains sit on
+    a separate line in z, and nothing is ever rescaled to fit the box: the box
+    is sized for the longest frame instead.
+    """
     origins: List[Tuple[float, float, float]] = [None] * n_chains  # type: ignore[list-item]
     placed = {c for g in groups for c in g}
     free = [c for c in range(n_chains) if c not in placed]
-    slot = 0.0
+    y = 1.0
     for g in groups:
-        y = 1.0 + slot * APART_NM
-        for k, chain in enumerate(g):
-            origins[chain] = (1.0, y + k * CONTACT_GAP_NM, 1.0)
-        slot += 1.0
-    for chain in free:
-        y = 1.0 + slot * APART_NM
-        origins[chain] = (1.0 + 6.0, y, 6.0)
-        slot += 1.0
-    span = 1.0 + slot * APART_NM
-    if span > BOX_NM:                     # keep every chain inside the box
-        for c in range(n_chains):
-            x, y, z = origins[c]
-            origins[c] = (x, 1.0 + (y - 1.0) * (BOX_NM - 2.0) / span, z)
-    del rng, chain_beads
+        if frozenset(g) in WEAK_PAIRS and len(g) == 2:
+            first, second = g
+            beads = chain_beads[first]
+            # End to end: the chains overlap by one bead, so the pair is held by
+            # a couple of residue contacts rather than by the whole flank.
+            origins[first] = (1.0, y, 1.0)
+            origins[second] = (1.0 + (beads - 1) * BEAD_SPACING_NM, y + CONTACT_GAP_NM, 1.0)
+        else:
+            for k, chain in enumerate(g):
+                origins[chain] = (1.0, y + k * CONTACT_GAP_NM, 1.0)
+        y += (len(g) - 1) * CONTACT_GAP_NM + APART_NM
+    # Free chains go on their own plane, four to a row, so a run with many of
+    # them does not make the frame longer than the assemblies do.
+    for i, chain in enumerate(free):
+        origins[chain] = (1.0, 1.0 + (i % 4) * APART_NM, 1.0 + APART_NM * (3.0 + i // 4))
+    rows = (len(free) + 3) // 4
+    span = max(y, 1.0 + min(len(free), 4) * APART_NM, 1.0 + APART_NM * (3.0 + rows)) + 1.0
+    if span > BOX_NM:
+        raise ValueError(
+            f"the frame needs {span:.1f} nm but the box is {BOX_NM} nm: raise BOX_NM. "
+            "Rescaling the coordinates instead would quietly turn separate oligomers into one."
+        )
+    del rng
     return origins
 
 

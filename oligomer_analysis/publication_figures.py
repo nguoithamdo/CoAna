@@ -14,6 +14,8 @@ was drawn from, so the numbers can be re-plotted or exported.
 
 from typing import Optional, Sequence
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -101,20 +103,32 @@ def figure_commitment_predictors(
     """
     cal = resolve_plot_calibration(calibration)
     table = build_feature_table(cache, result, inter_thresh=inter_thresh, include_commitment=True)
-    n = len(predictors)
-    if n == 0:
+    if len(predictors) == 0:
         raise ValueError("predictors is empty: name at least one feature column to plot")
+    # A feature the table does not have gets no panel: an empty panel is a hole
+    # in the figure, and a reader cannot tell it from a feature with no data.
+    # The warning says which one went, so nothing disappears quietly.
+    drawn = [p for p in predictors if p in table.columns]
+    missing = [p for p in predictors if p not in table.columns]
+    if missing:
+        warnings.warn(
+            "no panel for " + ", ".join(repr(p) for p in missing)
+            + ": not a column of the feature table (it has "
+            + ", ".join(repr(c) for c in table.columns if c not in ("segment_id", "lineage_id")) + ")",
+            UserWarning, stacklevel=2,
+        )
+    if not drawn:
+        raise ValueError(
+            "none of the predictors is a column of the feature table: "
+            + ", ".join(repr(p) for p in predictors)
+        )
+    n = len(drawn)
     ncols = 2 if n > 1 else 1
     nrows = int(np.ceil(n / ncols))
     fig, axes = new_figure(nrows, ncols, width="double" if ncols > 1 else "single",
                            height=2.3 * nrows, figsize=figsize, calibration=cal)
     axes = np.atleast_1d(axes).ravel()
-    for ax, pred in zip(axes, predictors):
-        if pred not in table.columns:
-            ax.set_axis_off()
-            ax.text(0.5, 0.5, f"No column '{pred}' in the feature table", ha="center", va="center",
-                    transform=ax.transAxes, fontsize=7)
-            continue
+    for ax, pred in zip(axes, drawn):
         x = pd.to_numeric(table[pred], errors="coerce").to_numpy(dtype=float)
         y = pd.to_numeric(table["max_commitment"], errors="coerce").to_numpy(dtype=float)
         ok = np.isfinite(x) & np.isfinite(y)

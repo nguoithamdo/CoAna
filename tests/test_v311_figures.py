@@ -12,6 +12,7 @@ only on an exception.
 from __future__ import annotations
 
 import sys
+import warnings
 from pathlib import Path
 
 import matplotlib
@@ -369,7 +370,8 @@ def test_lineage_fate_legend_counts_the_lineages(run):
 
 def test_on_off_dashboards(run, cal):
     cache, result, _ = run
-    out = lineage_plots.plot_on_off_pathway_dashboards(cache, result, inter_thresh=1, calibration=cal)
+    out = lineage_plots.plot_on_off_pathway_dashboards(cache, result, inter_thresh=1, calibration=cal,
+                                                       show=False)
     figures = _figures_of(out)
     assert figures
     for fig in figures:
@@ -510,11 +512,15 @@ def test_commitment_predictors(run, cal):
     plt.close(fig)
 
 
-def test_commitment_predictors_name_a_missing_column(run):
+def test_a_missing_predictor_gets_no_panel_but_a_warning(run):
+    """An empty panel is a hole in the figure: a reader cannot tell it from a feature with no data."""
     cache, result, _ = run
-    fig, axes, _ = publication_figures.figure_commitment_predictors(
-        cache, result, inter_thresh=1, predictors=("no_such_column", "mean_rg"))
-    assert any("no_such_column" in t.get_text() for t in axes[0].texts)
+    with pytest.warns(UserWarning, match="no panel for 'no_such_column'"):
+        fig, axes, _ = publication_figures.figure_commitment_predictors(
+            cache, result, inter_thresh=1, predictors=("no_such_column", "mean_rg"))
+    assert len(fig.axes) == 1, "the missing feature must not reserve an axes"
+    assert axes[0].get_xlabel() == "Radius of gyration (Å)"
+    assert not audit_figure(fig)
     plt.close(fig)
 
 
@@ -671,9 +677,13 @@ def test_no_marker_sits_after_the_last_frame(run):
     """The point that closes a staircase is not an observation."""
     _, result, _ = run
     fig, ax = lineage_plots.plot_lineage_fate(result, calibration=PlotCalibration(marker_size=3.0))
+    checked = 0
     for line in ax.lines:
-        if line.get_marker() not in ("", "None", None) and len(line.get_xdata()) > 2:
-            assert line.get_markevery() is not None, "the closing point would be drawn as data"
+        if line.get_marker() not in ("", "None", None) and len(line.get_xdata()) >= 2:
+            assert line.get_markevery() == slice(0, -1), (
+                f"the closing point would be drawn as data: markevery={line.get_markevery()!r}")
+            checked += 1
+    assert checked, "no marked staircase to check"
     plt.close(fig)
 
 
@@ -786,14 +796,15 @@ def test_one_panel_refuses_an_empty_pathway(run):
         start_idx = 0
         frames = np.array([], dtype=int)
         sizes = np.array([], dtype=int)
+        sets: list = []
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="no frames"):
         monitor.plot_oligomer_panel(cache, list(finished) + [Empty()], "empty", 1, inter_thresh=1, show=False)
 
 
 def test_predictors_cannot_be_empty(run):
     cache, result, _ = run
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="predictors is empty"):
         publication_figures.figure_commitment_predictors(cache, result, inter_thresh=1, predictors=())
 
 
@@ -803,3 +814,108 @@ def test_the_style_helpers_are_importable_from_the_package():
     for name in ("PALETTE", "CLASS_COLORS", "coana_style", "new_figure", "save_figure", "audit_figure",
                  "figure_size", "time_axis", "set_plot_style", "column_docs"):
         assert hasattr(oa, name), name
+
+
+def test_predictors_that_are_all_missing_raise(run):
+    cache, result, _ = run
+    with pytest.raises(ValueError, match="none of the predictors"):
+        publication_figures.figure_commitment_predictors(
+            cache, result, inter_thresh=1, predictors=("nope", "also_nope"))
+
+
+# --- round 2: the fixes of the first review round, checked again ----------- #
+
+def test_node_mass_counts_transitions_the_drawing_leaves_out():
+    """A size whose mass is mostly dissolution must not become the smallest node."""
+    T = np.zeros((5, 5))
+    T[2, 0] = 99.0   # dimers almost always fall apart: out of the drawn block
+    T[2, 3] = 1.0
+    T[3, 3] = 10.0
+    T[3, 4] = 1.0
+    T[4, 4] = 1.0
+    monitor.draw_transition_graph_from_prob(T, thr=0.0, min_size=2, show=False)
+    fig = plt.gcf()
+    areas = [c.get_sizes() for ax in fig.axes for c in ax.collections if len(c.get_sizes()) == 3]
+    assert areas, "no nodes drawn"
+    sizes = list(areas[0])
+    assert sizes[0] > sizes[1] > sizes[2], f"node areas must follow the traffic, got {sizes}"
+    plt.close(fig)
+
+
+def test_a_row_normalised_matrix_is_caught_even_with_mass_outside_the_block():
+    T = np.zeros((5, 5))
+    T[2, 0] = 99.0
+    T[2, 3] = 1.0
+    T[3, 3] = 10.0
+    T[3, 4] = 1.0
+    T[4, 4] = 1.0
+    row = monitor._transition_prob_matrix(T, "row")
+    with pytest.warns(UserWarning, match="row-normalised"):
+        monitor.draw_transition_graph_from_prob(row, thr=0.0, min_size=2, show=False)
+    fig = plt.gcf()
+    areas = [list(c.get_sizes()) for ax in fig.axes for c in ax.collections if len(c.get_sizes()) == 3]
+    assert len(set(areas[0])) == 1, "a matrix without mass must draw equal nodes"
+    plt.close(fig)
+
+
+def test_one_source_size_is_not_called_row_normalised():
+    """Joint probabilities of a single source size also sum to one."""
+    T = np.zeros((3, 3))
+    T[2, 2] = 10.0
+    joint = monitor._transition_prob_matrix(T, "all")
+    fig, ax = plt.subplots()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        monitor._draw_transition_graph(ax, joint, thr=0.0)
+    plt.close(fig)
+
+
+def test_an_infinite_cell_does_not_break_the_colour_scale():
+    monitor.plot_size_transition_matrix(np.array([[0.0, 0.0], [0.0, np.inf]]), min_size=1, show=False)
+    plt.close("all")
+
+
+def test_a_matrix_of_zeros_is_all_grey():
+    monitor.plot_size_transition_matrix(np.zeros((4, 4)), min_size=2, show=False)
+    images = [im for ax in plt.gcf().axes for im in ax.get_images()]
+    assert images and np.ma.is_masked(images[0].get_array())
+    assert images[0].get_array().mask.all(), "every cell of an empty matrix is 'never observed'"
+    plt.close("all")
+
+
+def test_the_lifetime_annotation_uses_the_stride_of_the_cache(tmp_path):
+    """A one-frame pathway has no gap of its own to measure."""
+    cmaps = _growth_cmaps(n_frames=3)
+    cache = cache_from_cmaps(cmaps, frames=np.array([0, 5, 10]))
+    tracked = analyze_from_cache(cache, inter_thresh=1, size_thresh=2, continue_min_size=1,
+                                 overlap_min=1, shrink_tolerance=2, dur_store_min=1, do_plots=False)
+    finished = list(tracked["finished"]) + list(tracked.get("active", []))
+    one = min(finished, key=lambda p: p.duration)
+    cal = PlotCalibration(time_per_frame=0.5, time_unit="ns")
+    out = monitor.monitor_oligomer_label(cache, finished, one.label, 1, calibration=cal, show=False)
+    fig = out["figure"]
+    texts = [t.get_text() for ax in fig.axes for t in ax.texts]
+    life = [t for t in texts if t.startswith("lifetime")]
+    assert life, texts
+    expected = one.duration * 5 * 0.5
+    assert f"{expected:g} ns" in life[0], f"{life[0]} for a stride-5 cache"
+    plt.close(fig)
+
+
+@pytest.mark.parametrize("func", ["plot_cluster_contacts", "plot_total_contacts_per_frame",
+                                  "plot_total_intercontacts_per_frame"])
+def test_every_contact_plot_honours_the_contact_axis(run, func):
+    """A log contact axis asked for once is a log contact axis in every figure."""
+    cache, result, _ = run
+    cal = PlotCalibration(contact_ylim=(5.0, 5000.0), contact_scale="log")
+    tracked = analyze_from_cache(cache, inter_thresh=1, size_thresh=2, continue_min_size=1,
+                                 overlap_min=1, shrink_tolerance=2, dur_store_min=1, do_plots=False)
+    pathways = list(tracked["finished"]) + list(tracked.get("active", []))
+    if func == "plot_cluster_contacts":
+        fig = monitor.plot_cluster_contacts(pathways, cache, calibration=cal, show=False)
+    else:
+        fig = getattr(monitor, func)(cache, calibration=cal, show=False)
+    ax = _data_axes(fig)[0]
+    assert ax.get_yscale() == "log", func
+    assert ax.get_ylim() == (5.0, 5000.0), f"{func}: {ax.get_ylim()}"
+    plt.close(fig)

@@ -10,7 +10,7 @@ $ coana precompute --traj data/demo_growth.gro --frames all --cutoff 6.5 \
       --atoms-per-monomer 8 --n-monomers 16 -o out/growth.npz
 ```
 
-`--segment-mode atom_blocks` with `--atoms-per-monomer 8 --n-monomers 16` says that the first 8 beads are chain 0, the next 8 chain 1, and so on. A system with chains of different lengths uses `--species` instead (chapter 6). `--intra-exclude 0` keeps every residue pair inside a chain out of the inter-chain counts, which is what you want when the question is about chains touching each other.
+`--segment-mode atom_blocks` with `--atoms-per-monomer 8 --n-monomers 16` says that the first 8 beads are chain 0, the next 8 chain 1, and so on. A system with chains of different lengths uses `--species` instead (chapter 6). `--intra-exclude 0` counts every residue pair inside a chain (the option drops intra-chain pairs closer than N in sequence, and the demo's chains are short), which is what you want when the question is about chains touching each other.
 
 Stage A writes two files: the cache, and a `*_contact_stats.csv` with per-frame contact counts. The cache is what every later command reads.
 
@@ -26,9 +26,9 @@ The engine line matters for reproducibility: `coanapure-1.3` is CoAna's own engi
 
 Three things are worth reading carefully.
 
-**The counts.** {{value: demo_growth_chains}} chains produced 17 segments and 14 events. There are more segments than oligomers because every split and merge ends the segments that went into it and starts new ones.
+**The counts.** {{value: demo_growth_chains}} chains produced {{value: demo_segments}} segments and {{value: demo_events}} events. There are more segments than oligomers because every split and merge ends the segments that went into it and starts new ones.
 
-**Roots and lineages are different counts.** Six roots were followed, but only two lineages are reported: lineages are the maximal histories, and five of the six roots merged into one of them.
+**Roots and lineages are different counts.** {{value: demo_roots}} roots were followed, but only {{value: demo_lineages}} lineages are reported: a lineage is a connected component of the segment graph, and {{value: demo_roots_on}} of the {{value: demo_roots}} roots merged into the same one.
 
 **The directed-fate table** is the one to quote. It counts roots, not lineages, and it asks of each root only whether its own descendants reached the target. Five of the six did.
 

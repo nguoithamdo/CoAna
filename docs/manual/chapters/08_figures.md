@@ -12,7 +12,7 @@ A figure takes its scale from a `PlotCalibration`, which is also how a frame axi
 from oligomer_analysis.plotting_common import PlotCalibration
 
 style = PlotCalibration(
-    time_per_frame=0.5,       # ns per analysed frame; omit to keep frame numbers
+    time_per_frame=0.5,       # ns per trajectory frame; omit to keep frame numbers
     time_unit="ns",
     max_oligomer_size=16,     # fixes the size axis across figures of one study
     figure_width="double",    # "single" (3.25 in), "onehalf" (5.0) or "double" (7.0)
@@ -81,7 +81,7 @@ The columns are a regular time grid rather than "the frames that happen to hold 
 
 {{figure: predictors}}
 
-Do early features predict the fate? Each point is a lineage; each panel is one feature against the contribution score, with Spearman's rank correlation and the number of lineages. A correlation computed from a handful of lineages is not evidence, and showing *n* on the panel keeps that in view.
+Do early features predict the fate? Each point is one segment, and each panel is one of its features against its highest future commitment: the largest fraction of the segment's own chains that later sit in one target-size oligomer. Spearman's rank correlation and the number of segments are printed on the panel, because a correlation computed from a handful of them is not evidence.
 
 {{figure: llps}}
 
@@ -89,17 +89,9 @@ The dense-phase fraction over time, and beside it the contribution of each fate 
 
 {{figure: hotspots}}
 
-Which residue blocks are enriched in the contacts of on-pathway oligomers compared with off-pathway ones, as a base-2 logarithm: +1 means twice as many.
+Which pairs of chains are in contact more often inside on-pathway lineages than inside off-pathway ones, as a base-2 logarithm of the ratio: +1 means twice as often. For residue-level hotspots between two species, use `coana hotspots` on a cache built with `--hotspot-blocks`.
 
-## Figures from a real run
-
-The demo system is small on purpose. The figures below come from a 50-chain α-synuclein Martini run of 2 µs, where there are enough oligomers for the drawing choices to matter.
-
-{{figure: alpha_whole_system}}
-
-{{figure: alpha_lineage_fate}}
-
-{{figure: alpha_dashboard}}
+{{include: real_run_figures}}
 
 ## Checking a figure before you publish it
 

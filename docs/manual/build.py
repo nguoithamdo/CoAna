@@ -70,19 +70,42 @@ class Runner:
         noise and somebody's home directory.
         """
         text = str(path)
-        # A path inside a Python snippet appears as a repr, with its separators
-        # doubled, so every spelling has to be replaced.
-        def spellings(p):
-            raw = str(p)
-            return (raw, raw.replace("\\", "/"), raw.replace("\\", "\\\\"))
+        # Only the build paths are rewritten, and each is matched in every
+        # spelling it can take: as written, with forward slashes, and with the
+        # separators doubled as a Python repr shows them. A blanket
+        # backslash-to-slash pass would also rewrite "n // 2" and "\n".
+        for real, pretty in ((self.data, "data/"), (self.out, "out/"),
+                             (self.figures, "figures/"), (self.work, "")):
+            raw = str(real)
+            for sep, form in ((os.sep, raw), ("/", raw.replace("\\", "/")),
+                              ("\\\\", raw.replace("\\", "\\\\"))):
+                for prefix in (form + sep, form):
+                    if not prefix:
+                        continue
+                    # Windows paths are case-insensitive, so the comparison is too.
+                    out, low, low_prefix, i = [], text.lower(), prefix.lower(), 0
+                    while True:
+                        j = low.find(low_prefix, i)
+                        if j < 0:
+                            out.append(text[i:])
+                            break
+                        out.append(text[i:j])
+                        out.append(pretty if prefix.endswith(sep) or not pretty else pretty.rstrip("/"))
+                        i = j + len(prefix)
+                    text = "".join(out)
+        return text
 
-        for real, pretty in ((self.data, "data"), (self.out, "out"), (self.figures, "figures")):
-            for form in spellings(real):
-                text = text.replace(form + os.sep, pretty + "/").replace(form + "/", pretty + "/")
-                text = text.replace(form, pretty)
-        for form in spellings(self.work):
-            text = text.replace(form + os.sep, "").replace(form + "/", "").replace(form, ".")
-        return text.replace("\\", "/").replace("//", "/").replace("https:/", "https://")
+    def env(self) -> Dict[str, str]:
+        """The environment every example runs in.
+
+        ``REPO`` comes first on the path so the manual documents the code in
+        this checkout, not an older wheel that happens to be installed.
+        """
+        existing = os.environ.get("PYTHONPATH", "")
+        return {**os.environ,
+                "PYTHONPATH": str(REPO) + (os.pathsep + existing if existing else ""),
+                "PYTHONIOENCODING": "utf-8",
+                "MPLBACKEND": "Agg"}
 
     def coana(self, name: str, args: Sequence[str], *, timeout: int = 1800,
               expect: Sequence[int] = (0,)) -> dict:
@@ -94,8 +117,7 @@ class Runner:
         argv = [self.python, "-m", "oligomer_analysis", *[str(a) for a in args]]
         start = time.time()
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
-                              cwd=str(self.work), env={**os.environ, "PYTHONIOENCODING": "utf-8",
-                                                       "MPLBACKEND": "Agg"})
+                              cwd=str(self.work), env=self.env())
         seconds = time.time() - start
         if proc.returncode not in tuple(expect):
             raise RuntimeError(f"{name}: coana exited {proc.returncode}\n{proc.stdout}\n{proc.stderr}")
@@ -113,12 +135,12 @@ class Runner:
         script = self.work / f"_snippet_{name}.py"
         script.write_text(textwrap.dedent(code).strip() + "\n", encoding="utf-8")
         proc = subprocess.run([self.python, str(script)], capture_output=True, text=True, timeout=timeout,
-                              cwd=str(self.work), env={**os.environ, "PYTHONIOENCODING": "utf-8",
-                                                       "MPLBACKEND": "Agg"})
+                              cwd=str(self.work), env=self.env())
         if proc.returncode != 0:
             raise RuntimeError(f"{name}: python exited {proc.returncode}\n{proc.stdout}\n{proc.stderr}")
         record = {"command": None, "code": self.shown(textwrap.dedent(code).strip()),
-                  "stdout": self.shown(proc.stdout.replace("\r\n", "\n").rstrip()), "stderr": "",
+                  "stdout": self.shown(proc.stdout.replace("\r\n", "\n").rstrip()),
+                  "stderr": self.shown(proc.stderr.replace("\r\n", "\n").rstrip()),
                   "seconds": 0.0}
         self.records[name] = record
         print(f"  {name}: python ok", flush=True)
@@ -166,7 +188,7 @@ def run_examples(run: Runner, alpha_syn: Optional[Path]) -> None:
     run.coana("converged", ["converged", cache, "--all"], timeout=600, expect=(0, 1))
 
     # --- the two-species system --------------------------------------------- #
-    species_spec = "A:12x8,B:6x4"
+    species_spec = "A:8x12,B:4x6"
     run.coana("precompute_mixture",
               ["precompute", "--traj", mixture_gro, "--frames", "all", "--cutoff", "6.5",
                "--intra-exclude", "0", "--species", species_spec,
@@ -198,6 +220,21 @@ def run_examples(run: Runner, alpha_syn: Optional[Path]) -> None:
     run.coana("version", ["version"])
 
     # --- the figure gallery --------------------------------------------------- #
+    # Numbers the text quotes come from the run that produced them, never from a
+    # memory of an earlier build.
+    built = re.search(r"built\s*:\s*(\d+) lineages, (\d+) segments, (\d+) events",
+                      run.records["lineage"]["stdout"])
+    roots = re.search(r"^\s*all\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)", run.records["lineage"]["stdout"], re.M)
+    if not built or not roots:
+        raise RuntimeError("the lineage command did not print the counts the manual quotes:\n"
+                           + run.records["lineage"]["stdout"])
+    run.values["demo_lineages"] = built.group(1)
+    run.values["demo_segments"] = built.group(2)
+    run.values["demo_events"] = built.group(3)
+    run.values["demo_roots"] = roots.group(1)
+    run.values["demo_roots_on"] = roots.group(2)
+    run.values["demo_roots_off"] = roots.group(3)
+
     # --- does the answer depend on the rule? ---------------------------------- #
     stride_gro = run.data / "demo_growth.gro"
     stride_cache = run.out / "growth_stride5.npz"
@@ -211,7 +248,7 @@ def run_examples(run: Runner, alpha_syn: Optional[Path]) -> None:
                                 "--atoms-per-monomer", "8", "--n-monomers", "16", "-o", stride_cache])
     run.coana("lineage_stride", ["lineage", stride_cache, "--inter-thresh", "1", "--min-size", "6",
                                  "--min-duration", "1"])
-    run.coana("compare_roots_stride", ["compare-roots", cache, "--other", stride_cache, "--stride", "5",
+    run.coana("compare_roots_stride", ["compare-roots", cache, "--stride", "5",
                                        "--inter-thresh", "1", "--min-size", "6", "--min-duration", "3",
                                        "--other-min-duration", "1",
                                        "-o", run.out / "root_match_stride.csv"])
@@ -302,6 +339,24 @@ def cli_reference(run: Runner) -> str:
     return "\n".join(lines)
 
 
+def real_run_figures(run: Runner) -> str:
+    """The real-run gallery, or nothing when the build had no real run.
+
+    The manual has to build from a clean checkout with no private data, so this
+    section exists only when ``--alpha-syn`` gave it something to show.
+    """
+    names = ["alpha_whole_system", "alpha_lineage_fate", "alpha_dashboard"]
+    if not all((run.figures / f"{n}.png").exists() for n in names):
+        return ""
+    lines = ["## Figures from a real run", "",
+             "The demo system is small on purpose. The figures below come from a 50-chain "
+             "\u03b1-synuclein Martini run of 2 \u00b5s, where there are enough oligomers for the "
+             "drawing choices to matter.", ""]
+    for name in names:
+        lines += [render_figure(run, name), ""]
+    return "\n".join(lines).rstrip()
+
+
 def api_reference(run: Runner) -> str:
     """The Python reference, taken from the package's own docstrings."""
     import inspect
@@ -309,13 +364,14 @@ def api_reference(run: Runner) -> str:
     import oligomer_analysis as oa
 
     groups = [
-        ("Reading and writing caches", ["load_cache", "precompute_cache", "subset_cache"]),
+        ("Reading and writing caches", ["load_cache", "precompute_cache", "subset_cache_by_frames",
+                                        "subset_cache_by_indices"]),
         ("Lineages and fates", ["build_lineages_from_cache", "TargetStateConfig", "lineage_summary_dataframe",
                                 "filter_lineages", "compare_root_fates", "directed_fates", "lineage_warnings"]),
         ("Per-oligomer records", ["build_feature_table", "build_commitment_feature_table",
                                   "compute_lineage_commitment_scores"]),
-        ("Lifetimes", ["survival_table", "lifetime_summary", "per_size_rates"]),
-        ("Species and chemistry", ["species_summary", "partition_table", "contact_class_table",
+        ("Lifetimes", ["segment_lifetimes", "lifetime_survival", "survival_summary", "size_event_rates"]),
+        ("Species and chemistry", ["species_bound_free", "partition_coefficients", "contact_class_summary",
                                    "residue_hotspot_matrix"]),
         ("Figures", ["PlotCalibration", "plot_whole_system_background", "plot_lineage_graph",
                      "plot_lineage_fate", "monitor_oligomer_label", "plot_oligomer_panel",
@@ -324,9 +380,15 @@ def api_reference(run: Runner) -> str:
     ]
     lines = ["Every entry is the object's own docstring. `import oligomer_analysis as oa` gives all of them.", ""]
     for title, names in groups:
-        present = [n for n in names if hasattr(oa, n)]
-        if not present:
-            continue
+        # A name that is no longer exported must stop the build: skipping it
+        # silently once erased a whole section of this reference.
+        missing = [n for n in names if not hasattr(oa, n)]
+        if missing:
+            raise AttributeError(
+                f"the manual's API reference names {', '.join(missing)}, which oligomer_analysis "
+                "does not export; update the list in build.py"
+            )
+        present = names
         lines.append(f"### {title}")
         lines.append("")
         for name in present:
@@ -377,6 +439,7 @@ def columns_reference(run: Runner) -> str:
 
 
 GENERATED: Dict[str, Callable[[Runner], str]] = {
+    "real_run_figures": real_run_figures,
     "cli_reference": cli_reference,
     "api_reference": api_reference,
     "columns_reference": columns_reference,
@@ -425,7 +488,7 @@ def render_run(run: Runner, spec: str) -> str:
         out = "\n".join(kept)
     if record["command"] is None:
         block = ["```python", record["code"], "```"]
-        if out and "output" not in opts - {"output"}:
+        if out and "quiet" not in opts:
             block += ["", "```text", out, "```"]
         return "\n".join(block)
     block = ["```console", "$ " + record["command"]]
@@ -442,7 +505,7 @@ def render_file(run: Runner, spec: str) -> str:
         raise FileNotFoundError(path)
     opts = {k.strip() for k in options.split(",") if k.strip()}
     head = int(next((o.split("=")[1] for o in opts if o.startswith("head=")), 0) or 0)
-    text = path.read_text(encoding="utf-8").replace("\r\n", "\n").rstrip()
+    text = run.shown(path.read_text(encoding="utf-8").replace("\r\n", "\n").rstrip())
     lines = text.splitlines()
     if head and len(lines) > head:
         lines = lines[:head] + [f"... ({len(lines) - head} more lines)"]
@@ -458,6 +521,23 @@ def render_figure(run: Runner, spec: str) -> str:
         raise FileNotFoundError(path)
     caption = caption.strip() or run.values.get(f"figure_caption_{name}", name)
     return f"![{caption}](figures/{name}.png)"
+
+
+def check_named_api(text: str) -> None:
+    """Every ``oa.<name>`` the manual prints must exist in the package.
+
+    Some snippets are shown rather than run (they need a trajectory, or a
+    directory of caches). Those are exactly the ones that rot unnoticed, so
+    their names are checked even though their code is not executed.
+    """
+    import oligomer_analysis as oa
+
+    names = sorted(set(re.findall(r"\boa\.([A-Za-z_][A-Za-z0-9_]*)", text)))
+    missing = [n for n in names if not hasattr(oa, n)]
+    if missing:
+        raise AttributeError(
+            "the manual shows oligomer_analysis functions that do not exist: " + ", ".join(missing)
+        )
 
 
 def assemble(run: Runner, generated: Dict[str, str]) -> str:
@@ -489,10 +569,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--keep", action="store_true", help="keep the previous build directory")
     args = ap.parse_args(argv)
 
-    work: Path = args.work
+    # Resolved, or a relative --work would let absolute paths through the
+    # rewriting (coana writes what it resolved) and into the page.
+    work: Path = args.work.resolve()
     if work.exists() and not args.keep:
         shutil.rmtree(work)
     work.mkdir(parents=True, exist_ok=True)
+    # --keep must not leave yesterday's figures behind: a real-run figure from
+    # an earlier --alpha-syn build would otherwise be embedded by a build that
+    # never drew it.
+    if (work / "figures").exists():
+        shutil.rmtree(work / "figures")
 
     print("running the manual's examples...", flush=True)
     run = Runner(work, args.python)
@@ -504,8 +591,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print("assembling...", flush=True)
     markdown = work / "manual.md"
     text = assemble(run, generated)
+    check_named_api(text)
     for form in (str(work), str(work).replace("\\", "/"), str(work).replace("\\", "\\\\")):
-        if form in text:
+        if form.lower() in text.lower():
             raise RuntimeError(f"the manual still prints the build directory: {form}")
     markdown.write_text(text, encoding="utf-8")
     (work / "runs.json").write_text(json.dumps(run.records, indent=1), encoding="utf-8")

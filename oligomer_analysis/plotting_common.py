@@ -113,6 +113,10 @@ class PlotCalibration:
         Global default for whether plot legends are shown. Individual plotting
         functions can override this with ``show_legend=True`` or ``False``.
     time_per_frame, time_unit
+        Physical time of one *trajectory* frame, not of one analysed frame: an
+        axis shows ``frame_number * time_per_frame``, so a cache strided by ten
+        still takes the trajectory's own step. (``--dt`` of ``coana survival``
+        is the other convention: time per analysed frame.)
         If ``time_per_frame`` is given, time axes show ``frame * time_per_frame``
         labelled ``Time (<time_unit>)`` instead of the frame index. The cache
         does not store the trajectory time step, so it must be supplied here
@@ -683,7 +687,11 @@ def audit_figure(fig, *, min_font: float = 5.0, max_font: float = 10.0, toleranc
         if not ax.axison:
             skip.update(id(t) for t in ax.get_xticklabels() + ax.get_yticklabels())
             skip.update({id(ax.xaxis.label), id(ax.yaxis.label)})
+            skip.update({id(ax.xaxis.offsetText), id(ax.yaxis.offsetText)})
             continue
+        for axis in (ax.xaxis, ax.yaxis):
+            if not axis.offsetText.get_text():
+                skip.add(id(axis.offsetText))
         for axis in (ax.xaxis, ax.yaxis):
             all_labels = [t.label1 for t in axis.get_major_ticks()] + [t.label2 for t in axis.get_major_ticks()]
             all_labels += [t.label1 for t in axis.get_minor_ticks()] + [t.label2 for t in axis.get_minor_ticks()]

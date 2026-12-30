@@ -102,7 +102,7 @@ def draw_all(cache_path: Path, out_dir: Path, dpi: int, alpha_syn: Optional[Path
 
     fig, _, _ = publication_figures.figure_commitment_predictors(
         cache, result, inter_thresh=1,
-        predictors=("mean_contact_density", "mean_rg", "n_chain_exchanges"), calibration=style)
+        predictors=("mean_contact_density", "mean_rg", "exchange_fraction"), calibration=style)
     _save(fig, out_dir / "predictors.png", dpi, "predictors", manifest)
 
     fig, _, _, _ = publication_figures.figure_llps_coupling(cache, result, calibration=style)
@@ -112,11 +112,11 @@ def draw_all(cache_path: Path, out_dir: Path, dpi: int, alpha_syn: Optional[Path
                                                             calibration=style)
     _save(fig, out_dir / "hotspots.png", dpi, "hotspots", manifest)
 
-    first = int(cache.frames[0])
-    last = int(cache.frames[-1])
-    step = max(1, (last - first) // 2)
-    fig, _, _ = monitor.plot_small_world_range(cache, finished, label, first, last, step, show=False,
-                                               calibration=style)
+    # i and j are pathway-local indices by default, and the sixth positional
+    # argument is inter_thresh, not a frame step.
+    longest = max(finished, key=lambda p: p.duration)
+    fig, _, _ = monitor.plot_small_world_range(cache, finished, label, 0, min(4, longest.duration - 1), 1,
+                                               show=False, calibration=style)
     _save(fig, out_dir / "small_world.png", dpi, "small_world", manifest)
 
     if alpha_syn is not None:

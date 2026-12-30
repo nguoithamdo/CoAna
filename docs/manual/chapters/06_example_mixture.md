@@ -11,7 +11,7 @@ The demo mixture is 12 chains of species A (8 residues) and 6 of species B (4 re
 `--species A:12x8,B:6x4` replaces the single-species layout options: 12 chains of 8 residues called A, then 6 chains of 4 residues called B. Two extra flags ask Stage A to keep information that cannot be added later:
 
 - `--contact-classes` bins every inter-chain residue contact into hydrophobic, polar and salt-bridge channels while the residue pairs are still in memory. Without it, `coana chemistry` has nothing to work from, because the pair list is discarded once contacts have been counted per chain.
-- `--hotspot-blocks 4` keeps a residue-block-resolved contact map between species, which is what `coana hotspots` reads.
+- `--hotspot-blocks 4` keeps a residue-resolved contact map between the species in each of 4 equal time blocks, which is what `coana hotspots` reads. The blocks are stretches of the trajectory, not of the sequence, so an interface that forms late can be told from one that was there at the start.
 
 Both increase the cache size. Ask for them when the question needs them.
 
@@ -39,7 +39,7 @@ Inter-chain contacts are split into channels by residue chemistry. The table say
 
 {{run: hotspots | head=16}}
 
-With `--hotspot-blocks N`, each chain is divided into N blocks along the sequence, and the table gives the contacts between block *i* of one species and block *j* of the other, with the enrichment over what random pairing would give. In a real system this is where a sticker region shows itself.
+With `--hotspot-blocks N` the trajectory is divided into N equal time blocks, and for each block CoAna keeps the full residue-by-residue contact map between the two species. The table gives the residue pairs that carry the most contacts; `coana hotspots --regions` groups residues into named stretches of the sequence and reports each region's share and its enrichment over its length. In a real system this is where a sticker region shows itself, and comparing the blocks says whether it was there from the start.
 
 ## Is the guest incorporated, catalytic, or a bystander?
 
@@ -49,12 +49,15 @@ Every visit a guest chain makes to an assembly is classified by its relation to 
 
 | Role | The guest was |
 |---|---|
-| incorporated | present at commitment and still there at the end |
-| catalytic | present at commitment, then left |
-| pre-commitment | present before commitment and gone by then |
-| bystander | present only after commitment |
+| incorporated | present when the assembly committed, and still there at the end |
+| catalytic | present at commitment, then left, and the assembly did not shrink afterwards |
+| transient | present at commitment, then left, and the assembly then lost host chains |
+| pre-commitment | gone before commitment, but the assembly grew during the visit |
+| bystander | gone before commitment, or no commitment at all, with little growth |
+| passenger | joined an assembly that had already committed |
+| promoting | the assembly grew during the visit, but never committed |
 
-The distinction between *incorporated* and *catalytic* cannot be drawn from a composition count: both show the guest inside the assembly. It needs the visit history, which is why this command reads the lineage record rather than the contact maps alone.
+Every one of these is a rule over reported numbers, and `coana mechanism` prints the reason beside the role, so a reader can disagree with the rule rather than with a verdict. *Catalytic* is a statement about the order of events, not a measured effect on a rate. The distinction between *incorporated* and *catalytic* cannot be drawn from a composition count: both show the guest inside the assembly. It needs the visit history, which is why this command reads the lineage record rather than the contact maps alone.
 
 ## Comparing runs
 

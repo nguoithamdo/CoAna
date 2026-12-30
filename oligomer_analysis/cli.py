@@ -1243,8 +1243,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-size", type=int, default=None,
                    help="plot calibration: largest oligomer size axis")
     p.add_argument("--time-per-frame", type=float, default=None,
-                   help="time between analysed frames; the figures then use a time axis "
-                        "instead of the frame index (the cache does not store it)")
+                   help="time per TRAJECTORY frame: an axis reads frame_number * this, so a "
+                        "cache strided by 10 still takes the step of the trajectory, not 10x it "
+                        "(the cache does not store it). Note --dt of 'coana survival' is per "
+                        "ANALYSED frame.")
     p.add_argument("--time-unit", default="ns",
                    help="unit of --time-per-frame, shown on the axes (default ns)")
     p.add_argument("--max-table-rows", type=int, default=30)

@@ -9,7 +9,7 @@ Everything the commands do is available from Python, and a few things are only a
 Three objects carry everything:
 
 - **`ContactCache`** — what Stage A wrote: `frames`, `cmaps` (residue contacts per chain pair per frame), `seg_centers`, `boxes` and `meta`, which holds the options used.
-- **`LineageResult`** — what Stage B built: `segments`, `events`, `lineages`, `frames_clusters`, and the warnings the build raised.
+- **`LineageTrackingResult`** — what Stage B built: `segments`, `events`, `lineages`, `frames_clusters`, and the warnings the build raised.
 - **`PlotCalibration`** — how figures are drawn: the time step, the size axis, the figure width.
 
 A cache is loaded, never rebuilt, unless you are starting from a trajectory:
@@ -17,9 +17,10 @@ A cache is loaded, never rebuilt, unless you are starting from a trajectory:
 ```python
 import oligomer_analysis as oa
 
-cache = oa.load_cache("out/growth.npz")                 # existing cache
-cache = oa.precompute_cache(...)                        # from a trajectory
-subset = oa.subset_cache(cache, frames=range(0, 40, 2)) # every second frame
+cache = oa.load_cache("out/growth.npz")                    # existing cache
+cache = oa.precompute_cache(...)                           # from a trajectory
+every_second = oa.subset_cache_by_indices(cache, range(0, len(cache.frames), 2))
+window = oa.subset_cache_by_frames(cache, 10, 30)          # by trajectory frame number
 ```
 
 ## Tables instead of files
@@ -27,6 +28,8 @@ subset = oa.subset_cache(cache, frames=range(0, 40, 2)) # every second frame
 Each command's table is a function that returns a DataFrame, so a sweep does not have to go through CSV files:
 
 ```python
+from pathlib import Path
+
 import oligomer_analysis as oa
 
 rows = []

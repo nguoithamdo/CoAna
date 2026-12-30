@@ -10,7 +10,9 @@ This chapter runs the same analysis under different rules and compares the answe
 
 {{run: lineage_thresh}}
 
-Raising the threshold from 1 to 4 residue contacts means that two chains must touch at four places before they are treated as one oligomer. Three segments and two events disappear — brief touches that no longer make a cluster — but the fates do not move: five roots still reach the target and the dissolving dimer still does not. That is the outcome to hope for, and it is a statement about this system, not a general one.
+Raising the threshold from 1 to 4 residue contacts means that two chains must touch at four places before they count as one oligomer. In this system the chains of the growing assembly lie alongside each other and share nine residue contacts, so they are unaffected; the dimer of chains 10 and 11 touches end to end and shares only one, so at a threshold of 4 it is not an oligomer at all. It disappears, and with it a root, a lineage, a segment and two events.
+
+That is the honest shape of this kind of check: the result did not merely wobble, one of the objects stopped existing. Whether that is a loss depends on what a reader means by "an oligomer", which is exactly the question the threshold answers.
 
 ## Matching the roots of two analyses
 
@@ -22,7 +24,7 @@ The table says, for each root of the reference analysis, whether a matching root
 
 {{file: out/root_match_thresh.csv}}
 
-Every root matched here, and every one kept its fate (`jaccard_on_roots 1.0`, `reference_on_now_off 0`), so the conclusion does not rest on the contact threshold. A root that changed fate would be one the paper should not make a claim about without naming the rule; a root with no match at all would mean the two analyses are not describing the same objects.
+Five roots are left under the stricter rule, and all five match the reference and keep their fate (`jaccard_on_roots 1.0`, `reference_on_now_off 0`). The productive history is the same under both rules; what the threshold decided was whether the weakly bound pair is part of the story at all. For a paper, that is the statement to make: the conclusion about the assembly holds at 1 and at 4 residue contacts, and the number of off-pathway oligomers does not.
 
 ## Sampling less often
 
@@ -32,13 +34,13 @@ A trajectory is often analysed every frame, but a reader will ask whether every 
 
 {{run: lineage_stride}}
 
-Two things change with a stride. Events that happened and reversed inside a skipped interval are not seen at all, so there are fewer of them, and the dimers of this run form and merge between the sampled frames. Lifetimes are also measured in analysed frames, so a lifetime in physical time must be multiplied by the stride; that is why a figure needs `--time-per-frame`, and a lifetime table `--dt`, to say what one analysed frame is worth.
+Two things change with a stride. Events that happen and reverse inside a skipped interval are not seen at all, so a run with fast, reversible binding loses events; here the dimers live for six frames or more, so every one of them is still caught. Lifetimes are also counted in analysed frames, so time in physical units needs a step: a figure takes `--time-per-frame` and a lifetime table takes `--dt`, and the two count differently. `--time-per-frame` is the time of one *trajectory* frame, which the frame numbers are multiplied by; `--dt` is the time of one *analysed* frame. On this stride-5 cache they would be 0.5 ns and 2.5 ns.
 
 {{run: compare_roots_stride}}
 
-`--stride` tells `compare-roots` that the frame numbers of the two analyses are five apart, so a root born at frame 4 in one may appear at frame 5 in the other.
+`--stride 5` here means "analyse every fifth frame of this same cache and compare", which is why no second file is given; the matching tolerance grows with the stride, because a root born at frame 4 appears at frame 5 in the coarser analysis.
 
-The answer here is blunt: the strided analysis finds three roots, none of which is one of the five the full analysis relies on (`reference_on_absent 5`). Sampling every fifth frame does not give a coarser view of the same histories, it gives different objects, because the dimers that start those histories live for six frames and the strided cache never sees them separately. On this run, a conclusion about *which* oligomers were productive cannot be drawn from every fifth frame. That is worth knowing before a long trajectory is thinned to save time.
+All six roots survive the thinning with their fates intact (`reference_on_absent 0`). That is a property of this system rather than a general licence: its oligomers live for six frames and longer, so a stride of five still sees each of them. In a run where dimers come and go within two or three frames the same comparison typically loses most of the roots, and the way to find out is to run it rather than to assume either answer.
 
 ## Changing the target
 
@@ -46,7 +48,7 @@ The fate of a lineage is defined against the target state, so moving the target 
 
 {{run: lineage_target}}
 
-Here the answer does not move: the assembly that reaches six chains is the same one that reaches ten, and it holds that size for the last twelve frames, so the same five roots are on-pathway under both targets. In a run where the largest assembly only touches the target in its final frames, the same comparison usually turns most lineages *uncertain*, which is the correct answer for such a run rather than a failure of the analysis.
+Here the answer does not move: the assembly that reaches six chains is the same one that reaches ten, and it holds that size to the end of the run, so the same five roots are on-pathway under both targets. In a run where the largest assembly only touches the target in its final frames, the same comparison usually turns most lineages *uncertain* — which is the correct answer for such a run rather than a failure of the analysis.
 
 ## What to report
 
