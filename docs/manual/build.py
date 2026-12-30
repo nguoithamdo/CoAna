@@ -198,6 +198,26 @@ def run_examples(run: Runner, alpha_syn: Optional[Path]) -> None:
     run.coana("version", ["version"])
 
     # --- the figure gallery --------------------------------------------------- #
+    # --- does the answer depend on the rule? ---------------------------------- #
+    stride_gro = run.data / "demo_growth.gro"
+    stride_cache = run.out / "growth_stride5.npz"
+    run.coana("lineage_thresh", ["lineage", cache, "--inter-thresh", "4", "--min-size", "6",
+                                 "--min-duration", "3"])
+    run.coana("compare_roots_thresh", ["compare-roots", cache, "--other", cache, "--inter-thresh", "1",
+                                       "--other-inter-thresh", "4", "--min-size", "6", "--min-duration", "3",
+                                       "-o", run.out / "root_match_thresh.csv"])
+    run.coana("subset_stride", ["precompute", "--traj", stride_gro, "--frames", "0:40:5", "--cutoff", "6.5",
+                                "--intra-exclude", "0", "--segment-mode", "atom_blocks",
+                                "--atoms-per-monomer", "8", "--n-monomers", "16", "-o", stride_cache])
+    run.coana("lineage_stride", ["lineage", stride_cache, "--inter-thresh", "1", "--min-size", "6",
+                                 "--min-duration", "1"])
+    run.coana("compare_roots_stride", ["compare-roots", cache, "--other", stride_cache, "--stride", "5",
+                                       "--inter-thresh", "1", "--min-size", "6", "--min-duration", "3",
+                                       "--other-min-duration", "1",
+                                       "-o", run.out / "root_match_stride.csv"])
+    run.coana("lineage_target", ["lineage", cache, "--inter-thresh", "1", "--min-size", "10",
+                                 "--min-duration", "5"])
+
     # --- the Python interface ------------------------------------------------ #
     run.python_block("api_basics", f"""
         import oligomer_analysis as oa
