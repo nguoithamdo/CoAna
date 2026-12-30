@@ -94,8 +94,14 @@ def plot_whole_system_background(
     size_tick_step: Optional[int] = None,
     size_scale: Optional[str] = None,
     show_legend: Optional[bool] = None,
+    inter_thresh: Optional[int] = None,
 ):
     """Six-panel whole-system background figure (double column).
+
+    ``inter_thresh`` is the edge rule the free and bound panels count with. It
+    defaults to the threshold ``result`` was built with, so the panels of one
+    figure cannot disagree: counting with Stage A's cached rule instead showed a
+    system with no oligomer in it and every chain bound.
 
     Panels: (a) number of oligomers of two or more monomers, (b) largest and
     (c) mean oligomer size, (d) inter-monomer and total contacts, (e) free and
@@ -112,7 +118,9 @@ def plot_whole_system_background(
         size_tick_step=size_tick_step,
         size_scale=size_scale,
     )
-    df_system = build_system_summary_dataframe(cache, result.frames_clusters, cluster_min_size=2)
+    thresh = inter_thresh if inter_thresh is not None else (result.inter_thresh or 1)
+    df_system = build_system_summary_dataframe(cache, result.frames_clusters, cluster_min_size=2,
+                                               inter_thresh=thresh)
     inter_col = 'ninter_contacts' if 'ninter_contacts' in df_system.columns else 'inter_contacts'
     total_col = 'ntotal_contacts' if 'ntotal_contacts' in df_system.columns else 'total_contacts'
 

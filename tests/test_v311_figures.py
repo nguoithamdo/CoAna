@@ -1484,3 +1484,18 @@ def test_the_pathway_heatmap_takes_its_documented_minimum_input():
     assert plot_pathway_presence_heatmap_safe(df2, show=False)[0] is not None
     plt.close("all")
 
+
+def test_the_whole_system_figure_counts_at_the_threshold_it_was_built_with():
+    """No caller has to remember the threshold for the panels to agree."""
+    import oligomer_analysis as oa
+    from oligomer_analysis import lineage_plots
+    from synthetic import cache_from_cmaps
+
+    cache = cache_from_cmaps([np.array([[0, 1], [1, 0]], dtype=np.int32)] * 4)
+    result = oa.build_lineages_from_cache(cache, inter_thresh=4, cluster_min_size=2)
+    assert result.inter_thresh == 4, "the result does not remember its own edge rule"
+    _fig, _axes, df = lineage_plots.plot_whole_system_background(cache, result, show_legend=False)
+    assert list(df["n_clusters"]) == [0, 0, 0, 0]
+    assert list(df["n_bound_monomers"]) == [0, 0, 0, 0], "the panels disagree about the same frame"
+    plt.close("all")
+

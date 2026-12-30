@@ -418,6 +418,10 @@ class LineageTrackingResult:
 
     # The species map used to build the compositions, when one was given.
     species_map: Optional["SpeciesMap"] = None
+    # The edge rule these clusters were built with. Anything that counts chains
+    # again (the whole-system figure, the report) must use the same one, or it
+    # can show a system with no oligomer in it and every chain bound.
+    inter_thresh: Optional[int] = None
     # Non-fatal problems detected while building (see lineage.lineage_warnings).
     warnings: List[str] = field(default_factory=list)
 

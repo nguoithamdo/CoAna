@@ -64,7 +64,8 @@ def save_all_monitoring_csvs(
 
     if res is not None:
         frames_clusters = res["frames_clusters"]
-        df_system = build_system_summary_dataframe(cache, frames_clusters, cluster_min_size=2)
+        df_system = build_system_summary_dataframe(cache, frames_clusters, cluster_min_size=2,
+                                                   inter_thresh=inter_thresh)
         df_system.to_csv(f"{out_prefix}_whole_system.csv", index=False)
         if finished is None:
             finished = res.get("finished", None)

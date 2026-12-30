@@ -790,7 +790,8 @@ def generate_html_report(
     frames_clusters_full = [
         clusters_from_cmap(cache.cmaps[i], inter_thresh) for i in range(n_frames)
     ]
-    df_system = build_system_summary_dataframe(cache, frames_clusters_full, cluster_min_size=2)
+    df_system = build_system_summary_dataframe(cache, frames_clusters_full, cluster_min_size=2,
+                                               inter_thresh=inter_thresh)
     df_olig = oligomer_sizes_by_frame_dataframe(cache, frames_clusters_full, min_size=2)
     df_olig_summary = (
         oligomer_summary_by_frame_dataframe(df_olig) if len(df_olig) else pd.DataFrame()

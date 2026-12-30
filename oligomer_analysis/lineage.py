@@ -726,6 +726,7 @@ def build_lineages_from_cache(
         lineages=lineages,
         target_config=target_config,
         species_map=species_map,
+        inter_thresh=int(inter_thresh),
     )
     if species_map is not None:
         attach_species_compositions(result, species_map)
@@ -897,6 +898,7 @@ def filter_lineages(
         lineages=keep,
         target_config=result.target_config,
         species_map=result.species_map,
+        inter_thresh=result.inter_thresh,
         warnings=list(result.warnings),
     )
 
