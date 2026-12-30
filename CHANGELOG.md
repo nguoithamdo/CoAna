@@ -30,10 +30,12 @@ and TrueType fonts in vector output so a journal can edit the text.
   as the figures.
 - New `oligomer_analysis.column_docs`: what every column of the tables CoAna
   writes means, with `describe()`, `columns_of()` and `undocumented()`.
-- New `docs/manual`: a 63-page PDF user manual whose commands are all run while
+- New `docs/manual`: an 86-page PDF user manual whose commands are all run while
   it is built, with the real output, figures drawn from those runs and checked,
   and the command, Python and column references generated from the package.
-  Build it with `python docs/manual/build.py`.
+  Build it with `python docs/manual/build.py`. The build audits every figure it
+  draws, renders its own pages and fails if anything is typeset into the margin,
+  and the worked examples of the chapters are covered by the test suite.
 
 ### Figures that were wrong
 
@@ -65,6 +67,53 @@ and TrueType fonts in vector output so a journal can edit the text.
 - Empty or single-frame input crashed four functions instead of reporting the
   problem; a missing networkx left an empty figure open; `audit_figure` did not
   look at inset axes.
+
+### Results that were wrong
+
+Seven independent reviews of this release, four by Codex and three by
+Antigravity, read the new work against the code. These are the faults they
+found that change a number, a figure or a file a user reads; each has a test.
+
+- **The lineage graph and the GEXF export invented ancestry.** Both took every
+  parent of an event with every child of it. Where two oligomers exchange
+  chains, that draws and exports links between segments that share no chain, so
+  a published figure could show a root contributing to an assembly it never
+  contributed to, and an external graph analysis could find routes CoAna's own
+  fates do not contain. Both now follow the links the tracker records.
+- **Bound and free chains disagreed between outputs of one run.** The report
+  counted at its threshold while the campaign table and the whole-system figure
+  used Stage A's cached counts, so a run could be reported with no oligomer in
+  it and every chain bound. All of them share one rule now, the tracking result
+  records the threshold it was built with, and the whole-system figure uses it.
+- **Two species could overwrite each other's columns, and a species named after
+  a measurement could overwrite that.** `A` and `A_sd` both write `K_A_sd`; a
+  species called `segments` wrote `n_segments`. Species names are checked
+  against every column the tables would write, per table, when a map is built,
+  loaded from a cache or restored from a pickle. Legitimate names such as `tau`
+  are accepted.
+- **A campaign descriptor could be replaced by a measurement in silence**, among
+  them `K_A`, `on_fraction_pure` and `on_fraction_hetero`. Descriptor names are
+  refused when they collide with anything the campaign writes.
+- **The dashboard misread an irregular cache.** The smallest gap was taken as
+  the stride, so an oligomer seen at frames 0, 1 and 100 had a lifetime of three
+  frames and an MSD axis a hundredfold too short; a record was also extended
+  past its last observation by the last gap. A repeated frame, which a subset by
+  indices can produce, no longer yields a physical time axis at all.
+- **A coarsened size-time heatmap** summed the oligomers of every frame in a bin
+  and drew the columns off their own times, and its caption called the result a
+  count per frame. A column is the mean per analysed frame, bins are placed on
+  one set of edges, and no column is added beyond the trajectory.
+- **An unmeasurable transition** (a division by no observations) removed every
+  real transition out of that size from the network and was explained as "never
+  observed". Such cells are skipped in the sums, drawn hatched, and named.
+- **The HTML report** described residue centres and CoAnaPure whatever the cache
+  said, could not be reproduced from the command it printed, recorded only one
+  of the two thresholds that decide the fates, and was lost at the last step
+  when `lineage_kwargs` held a species map or a NumPy integer.
+- **`coana compare` with `--stride`** and the small-world snapshot widths, the
+  convergence window, `--lineage-min-duration`, the pathway heatmap on its own
+  documented minimum input, and the column descriptions: see the entries above
+  and in 3.10.1.
 
 ### Changes for users of 3.10.x
 
