@@ -61,7 +61,7 @@ Two lineages with the same contribution can therefore end up with different fate
 
 Change one setting and the fates change with it. At the default `--min-size 10` none of the three is a target, and the question the fates answer no longer exists in the run.
 
-This is the fate of the **lineage**. A root's fate is a different question, asked forward from that root alone, and the two can disagree: in the example all three roots are born in the first frame and two of them come out uncertain, including the dimer whose lineage is off-pathway. `coana lineage --directed-out roots.csv` writes that table for every root. The survival analysis asks something narrower still: `coana survival --target-roots` needs a `--target` size and leaves out the roots already present in the first frame unless you pass `--include-left-censored`, so on this example it has nothing to measure.
+This is the fate of the **lineage**. A root's fate is a different question, asked forward from that root alone, and the two can disagree: in the example all three roots are born in the first frame and two of them come out uncertain, including the dimer whose lineage is off-pathway. `coana lineage --directed-out roots.csv` writes that table for every root. The survival analysis asks something narrower still: the target size there is `--min-size` (10 by default), while `--target` and `--target-roots` each name a CSV file to write. It leaves out the roots already present in the first frame unless you pass `--include-left-censored`, so on this example it has nothing to measure.
 
 The thresholds are deliberately separated by a gap. An analysis in which most lineages come out *uncertain* is telling you that the run is too short, or the target too demanding, for the question being asked.
 

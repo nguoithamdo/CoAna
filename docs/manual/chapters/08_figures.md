@@ -85,7 +85,7 @@ Which features go with commitment? Each point is one segment, and each panel is 
 
 {{figure: llps}}
 
-The dense-phase fraction over time, and beside it, for each fate class, how much of its lineages sat in dense cells (`mean_dense_fraction_of_members`). That is a measure of where those lineages were, not of what they contributed. All three classes are always drawn, even when one is empty, so two runs can be compared panel by panel.
+The dense-phase fraction over time, and beside it, for each fate class, how much of its segments sat in dense cells (`mean_dense_fraction_of_members`, one value per segment, so the `n` in each tick label counts segments and not lineages). That is a measure of where those segments were, not of what they contributed. All three classes are always drawn, even when one is empty, so two runs can be compared panel by panel.
 
 {{figure: hotspots}}
 

@@ -826,12 +826,14 @@ def _trajectory_step(frames) -> Optional[int]:
 def _closing_step(cache_frames, frames) -> tuple:
     """How far past its last observation the final state of a record is drawn.
 
-    With regular sampling that is one stride. With irregular sampling it is the
-    gap to the next analysed frame, when the cache has one: closing with the
-    last observed gap instead extended an oligomer last seen at frame 100,000,
-    after a gap of 99,969 frames, to frame 199,969. A record whose last
-    observation is the cache's own last frame has no next frame to close at, so
-    it is drawn to that observation and reported as the span it was seen over.
+    With regular sampling that is one stride, and the record's end is bracketed
+    by the next frame, so the span is a lifetime. With irregular sampling the
+    gap to the next analysed frame can be enormous: an oligomer seen at frames
+    0 and 1 of a cache holding 0, 1 and 100 was drawn flat to frame 100 and
+    annotated as having lived 100 frames, when all that is known is that it was
+    there twice and gone by frame 100. The closing step is then no longer than
+    the sampling the record itself was seen at, and a record closed that way is
+    reported as the span it was seen over, not as a measured lifetime.
     """
     cf = np.asarray(cache_frames)
     step = _trajectory_step(cf if cf.size > 1 else frames)
@@ -842,11 +844,21 @@ def _closing_step(cache_frames, frames) -> tuple:
     # one, and the record is reported over the span it covers instead.
     if cf.size > 1 and not bool(np.all(np.diff(cf.astype(np.int64)) > 0)):
         return 0, False
-    last = int(np.max(np.asarray(frames)))
+    record = np.asarray(frames)
+    last = int(np.max(record))
     later = cf[cf > last]
-    if later.size:
-        return int(np.min(later) - last), True
-    return 0, False
+    if not later.size:
+        return 0, False
+    next_gap = int(np.min(later) - last)
+    source = record if record.size > 1 else cf
+    gaps = np.diff(np.asarray(source, dtype=np.int64))
+    gaps = gaps[gaps > 0]
+    if not gaps.size:
+        return next_gap, True
+    own = int(np.min(gaps))
+    if next_gap <= own:
+        return next_gap, True
+    return own, False
 
 
 PANEL_TITLES = {

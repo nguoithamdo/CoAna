@@ -172,34 +172,85 @@ def _cal_of(calibration):
     return resolve_plot_calibration(calibration)
 
 
-def _periodic_phrase(meta: dict, boxes=None) -> str:
-    """Whether periodic images were taken into account, and from which box.
+def _boxed_frames(boxes) -> Optional[Tuple[int, int]]:
+    """How many frames carry a usable box, and how many there are.
+
+    A box counts only when all three lengths are positive, the rule Stage A
+    itself applies (:func:`precompute.valid_box`). Asking whether *any* number
+    in the array was positive, as this did, called a degenerate box such as
+    ``[80, 0, 0, 90, 90, 90]`` a box, and a cache where only the first frame
+    carried one was described as periodic throughout.
+    """
+    if boxes is None:
+        return None
+    box_array = np.asarray(boxes, dtype=float)
+    if box_array.ndim != 2 or box_array.shape[0] == 0 or box_array.shape[1] < 3:
+        return None
+    good = int(np.count_nonzero(np.all(box_array[:, :3] > 0.0, axis=1)))
+    return good, int(box_array.shape[0])
+
+
+def _valid_fallback(meta: dict) -> bool:
+    """Whether the metadata holds a box Stage A could have used."""
+    fallback = meta.get("fallback_box")
+    if fallback is None:
+        return False
+    try:
+        values = [float(v) for v in tuple(fallback)[:3]]
+    except (TypeError, ValueError):
+        return False
+    return len(values) == 3 and all(v > 0.0 for v in values)
+
+
+def _periodic_summary(meta: dict, boxes=None) -> str:
+    """``all``, ``some``, ``fallback``, ``none`` or ``unknown``.
 
     ``fallback_box`` is a box the user supplied for frames that carry none, and
-    the engine uses it: calling such a cache non-periodic, as an earlier
-    version did, was exactly backwards. Contacts are computed without periodic
-    images only when there is no box at all, which is the --allow-no-box case.
+    the engine computes periodic distances with it: calling such a cache
+    non-periodic, as an earlier version did, was exactly backwards.
     """
-    import numpy as _np
+    counted = _boxed_frames(boxes)
+    if counted is None:
+        return "fallback" if _valid_fallback(meta) else "unknown"
+    good, total = counted
+    if good == total:
+        return "all"
+    if good:
+        return "some"
+    return "fallback" if _valid_fallback(meta) else "none"
 
-    has_frame_box = None
-    if boxes is not None:
-        box_array = _np.asarray(boxes, dtype=float)
-        has_frame_box = bool(box_array.size and _np.any(box_array[..., :3] > 0))
-    fallback = meta.get("fallback_box")
-    valid_fallback = bool(fallback is not None and len(tuple(fallback)) >= 3
-                          and all(float(v) > 0 for v in tuple(fallback)[:3]))
-    if has_frame_box:
+
+def _periodic_phrase(meta: dict, boxes=None) -> str:
+    """How the Methods section describes the periodic treatment."""
+    state = _periodic_summary(meta, boxes)
+    if state == "all":
         return "with periodic-boundary-safe unwrapping"
-    if has_frame_box is None:
-        # No boxes to look at (an older cache): say what the metadata supports.
-        return ("with periodic-boundary-safe unwrapping, using the fallback box recorded in the cache"
-                if valid_fallback else "with periodic-boundary-safe unwrapping where a box was present")
-    if valid_fallback:
+    if state == "fallback":
         return ("with periodic-boundary-safe unwrapping, using the fallback box recorded in the "
                 "cache, because these frames carry none of their own")
+    if state == "some":
+        good, total = _boxed_frames(boxes)
+        return (f"with periodic-boundary-safe unwrapping in the {good:,} of {total:,} frames that "
+                "carry a box, and without periodic images in the rest")
+    if state == "unknown":
+        return "with periodic-boundary-safe unwrapping where a box was present"
     return ("without periodic images, because these frames carry no box: a contact across a box "
             "face is missed, and wrapped coordinates can produce contacts that are not there")
+
+
+def _periodic_config_row(meta: dict, boxes=None) -> str:
+    """How the run-configuration table says the same thing."""
+    state = _periodic_summary(meta, boxes)
+    if state == "all":
+        return "yes (box stored per frame)"
+    if state == "fallback":
+        return "yes (no box in the frames; the fallback box recorded in the cache was used)"
+    if state == "some":
+        good, total = _boxed_frames(boxes)
+        return f"in {good:,} of {total:,} frames (the rest carry no box)"
+    if state == "unknown":
+        return "not recorded"
+    return "none (matches the original MDAnalysis pipeline for this input)"
 
 
 def _contact_methods_text(meta: dict, boxes=None) -> str:
@@ -277,9 +328,13 @@ def _shell_quote(value) -> str:
     rest of the line as unrecognised arguments.
     """
     text = str(value)
-    if text and not any(ch in text for ch in ' \t"\'()<>|&;$`*?[]#'):
+    if text and not any(ch in text for ch in ' \t\r\n"\'()<>|&;$`*?[]#!~{}'):
         return text
-    return '"' + text.replace('"', '\\"') + '"'
+    # Single quotes: inside them a POSIX shell expands nothing, so a title
+    # holding $HOME, a backtick or a newline survives. Double quotes did not,
+    # and escaping only the double quote left a backslash before it unpaired,
+    # which made even shlex refuse the line.
+    return "'" + text.replace("'", "'\"'\"'") + "'"
 
 
 def _number(value) -> str:
@@ -316,8 +371,24 @@ def _regenerate_command(cache_path, out_html, inter_thresh: int, tc, calibration
         parts.append(f"--time-unit {_shell_quote(cal.time_unit)}")
     for flag, value in (("--title", title), ("--subtitle", subtitle), ("--author", author)):
         if value:
-            parts.append(f"{flag} {_shell_quote(value)}")
-    return " ".join(parts)
+            # --flag=value, not --flag value: a value beginning with a dash is
+            # read as the next option otherwise, and argparse refuses the line.
+            parts.append(f"{flag}={_shell_quote(value)}")
+    command = " ".join(parts)
+    threshold = getattr(tc, "on_path_contribution_threshold", None)
+    if threshold is not None and float(threshold) != float(tc.min_contribution):
+        # No option of coana report sets this separately, so the command would
+        # silently reproduce different fates. Say so rather than print a
+        # command that does not reproduce the report.
+        command += (
+            f"\n# This report used an on-pathway contribution threshold of "
+            f"{_number(threshold)}, separate from --min-contribution "
+            f"{_number(tc.min_contribution)}. No command-line option sets the two "
+            f"apart, so this command reproduces the report only through the Python "
+            f"API, with TargetStateConfig(on_path_contribution_threshold="
+            f"{_number(threshold)})."
+        )
+    return command
 
 
 def _free_bound_counts(cache: ContactCache, inter_thresh: int = 1):
@@ -903,7 +974,7 @@ def generate_html_report(
     meta = dict(cache.meta)
     n_frames = int(len(cache.frames))
     nseg = int(meta.get("nseg", cache.cmaps.shape[1]))
-    has_box = bool(np.any(cache.boxes[:, :3] > 0))
+    periodic_row = _periodic_config_row(meta, getattr(cache, "boxes", None))
 
     if verbose:
         print(f"CoAnaPure report: {n_frames} frames, {nseg} monomers", flush=True)
@@ -1006,8 +1077,7 @@ def generate_html_report(
             ("Atom selection", f"{selection}  ({meta.get('selection_n_atoms', '?'):,} atoms kept)")
         )
     config_rows += [
-        ("Periodic boundaries", "yes (box stored per frame)" if has_box else
-         "none (matches the original MDAnalysis pipeline for this input)"),
+        ("Periodic boundaries", periodic_row),
         ("Engine", f"{engine}, {meta.get('parallel', 'thread')} mode"),
         ("Edge rule (this report)", f"monomers i,j linked when cmap[i,j] ≥ {inter_thresh}"),
     ]
@@ -1136,6 +1206,8 @@ does not mean off-pathway.</p>
         "inter_thresh": int(inter_thresh),
         "target_min_size": int(tc.min_size),
         "target_min_duration": int(tc.min_duration),
+        "max_oligomer_size": (None if _cal_of(calibration).max_oligomer_size is None
+                              else int(_cal_of(calibration).max_oligomer_size)),
         "target_min_contribution": float(tc.min_contribution),
         # Both thresholds decide the fates, and the on-pathway one can be
         # overridden on its own through the legacy alias: two reports with

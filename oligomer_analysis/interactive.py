@@ -190,30 +190,36 @@ def build_temporal_network_dataframe(
     df_seg = pd.DataFrame(seg_rows)
     selected_segment_ids = set(df_seg["segment_id"])
 
+    # The links the tracker recorded, not the product of an event's parents and
+    # children: in a split-merge the product invents a connector between two
+    # segments that share no chain, and the static figures and the GEXF export
+    # stopped drawing those.
+    from .lineage import ancestry_edges
+
     event_rows = []
-    for ev in lineage_result.events:
-        for parent_id in ev.parent_segment_ids:
-            for child_id in ev.child_segment_ids:
-                if parent_id not in selected_segment_ids or child_id not in selected_segment_ids:
-                    continue
-                p = df_seg.loc[df_seg["segment_id"] == parent_id].iloc[0]
-                c = df_seg.loc[df_seg["segment_id"] == child_id].iloc[0]
-                event_rows.append({
-                    "event_id": ev.event_id,
-                    "event_type": ev.event_type,
-                    "frame_number": ev.frame_number,
-                    "parent_id": parent_id,
-                    "child_id": child_id,
-                    "x0": p["x"],
-                    "y0": p["y"],
-                    "x1": c["x"],
-                    "y1": c["y"],
-                    "xm": 0.5 * (p["x"] + c["x"]),
-                    "ym": 0.5 * (p["y"] + c["y"]),
-                    "description": getattr(ev, "description", ""),
-                    "parents": str(ev.parent_segment_ids),
-                    "children": str(ev.child_segment_ids),
-                })
+    for parent_id, child_id, ev in ancestry_edges(lineage_result):
+        if parent_id not in selected_segment_ids or child_id not in selected_segment_ids:
+            continue
+        if ev is None:
+            continue
+        p = df_seg.loc[df_seg["segment_id"] == parent_id].iloc[0]
+        c = df_seg.loc[df_seg["segment_id"] == child_id].iloc[0]
+        event_rows.append({
+            "event_id": ev.event_id,
+            "event_type": ev.event_type,
+            "frame_number": ev.frame_number,
+            "parent_id": parent_id,
+            "child_id": child_id,
+            "x0": p["x"],
+            "y0": p["y"],
+            "x1": c["x"],
+            "y1": c["y"],
+            "xm": 0.5 * (p["x"] + c["x"]),
+            "ym": 0.5 * (p["y"] + c["y"]),
+            "description": getattr(ev, "description", ""),
+            "parents": str(ev.parent_segment_ids),
+            "children": str(ev.child_segment_ids),
+        })
     df_event = pd.DataFrame(event_rows)
     return df_seg, df_event, y_tickvals, y_ticktext, selected_lineages
 

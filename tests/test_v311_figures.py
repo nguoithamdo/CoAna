@@ -1691,16 +1691,13 @@ def test_a_column_is_described_as_the_table_it_came_from_writes_it():
     assert column_docs.describe("n_bound_A", species=["A", "bound_A"], table="species") == \
         column_docs.describe("n_bound_A", species=["A"])
     assert column_docs.table_of_file("out/species.csv") == "species"
-    assert column_docs.table_of_file("graphs/transitions.csv") is None
+    assert column_docs.table_of_file("graphs/transitions.csv") == column_docs.PLAIN
+    assert column_docs.table_of_file("graphs/unknown_file.csv") is None
 
 
-def test_the_lineage_graphs_draw_only_the_links_the_tracker_recorded(tmp_path):
-    """A split-merge shares chains between some pairs, not all of them."""
-    import re
-
+def _split_merge_result():
+    """Two oligomers that exchange chains: seg1 gives nothing to seg2."""
     import oligomer_analysis as oa
-    from oligomer_analysis import lineage_plots, network
-    from oligomer_analysis.lineage import ancestry_edges
     from synthetic import cache_from_cmaps
 
     def cmap(groups, nseg=6):
@@ -1713,7 +1710,17 @@ def test_the_lineage_graphs_draw_only_the_links_the_tracker_recorded(tmp_path):
         return m
 
     cache = cache_from_cmaps([cmap([{0, 1, 2, 3}, {4, 5}]), cmap([{0, 1}, {2, 3, 4, 5}])])
-    result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+    return oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+
+
+def test_the_lineage_graphs_draw_only_the_links_the_tracker_recorded(tmp_path):
+    """A split-merge shares chains between some pairs, not all of them."""
+    import re
+
+    from oligomer_analysis import lineage_plots, network
+    from oligomer_analysis.lineage import ancestry_edges
+
+    result = _split_merge_result()
     recorded = {(p, c) for p, c, _ in ancestry_edges(result)}
     assert recorded == {("seg0", "seg2"), ("seg0", "seg3"), ("seg1", "seg3")}
     _fig, ax = lineage_plots.plot_lineage_graph(result, layout="time")
@@ -1845,4 +1852,163 @@ def test_a_lifetime_is_never_negative():
         if sorted(frames) != list(frames):
             assert said[0].startswith("seen over"), f"{frames} was given a lifetime: {said}"
         _plt.close(fig)
+
+
+# --------------------------------------------------------------------------- #
+# An eighth review read the seventh's fixes, and the tests that let these through
+# --------------------------------------------------------------------------- #
+
+def test_a_column_means_what_the_file_it_came_from_writes():
+    """`coana partition` writes the species in a column, not in column names."""
+    from oligomer_analysis import column_docs as cd
+
+    partition = cd.table_of_file("partition.csv")
+    campaign = cd.table_of_file("runs.csv")
+    series = cd.table_of_file("segment_series.csv")
+    assert campaign == "compare" and series == "segment_states"
+    summary = cd.describe("K_tau", species=["tau", "B"], table=partition)
+    assert "autocorrelation" in summary, f"a species called tau rewrote the summary: {summary}"
+    assert "partition coefficient" in cd.describe("K_tau", species=["tau", "B"], table=campaign)
+    # A table that does not write contact columns does not describe one.
+    assert "residue contacts between" in cd.describe("contacts_A_B", species=["A", "B"], table="species")
+    # With the table named, the species of another table never answer.
+    assert "bound chains" not in cd.describe("n_bound_A", species=["A"], table=partition).lower()
+
+
+def test_a_campaign_reserves_the_columns_its_runs_write():
+    """Not more, which refused real descriptors, and not fewer, which let one through."""
+    from oligomer_analysis import compare as cmp_mod
+    from synthetic import cache_from_cmaps
+
+    def cache(species=None):
+        c = cache_from_cmaps([np.array([[0, 1], [1, 0]], dtype=np.int32)] * 3)
+        if species:
+            c.meta["species"] = species
+        return c
+
+    one_a = [{"name": "A", "beads": 1, "count": 2}]
+    one_b = [{"name": "B", "beads": 1, "count": 2}]
+    mixture = [{"name": "A", "beads": 1, "count": 1}, {"name": "B", "beads": 1, "count": 1}]
+
+    # Two pure controls write no K column at all, so K_A is a free name.
+    df = cmp_mod.compare_caches([cache(one_a), cache(one_b)], labels=["a", "b"],
+                                descriptor_fn=lambda n: {"K_A": 150}, include_lineage=False)
+    assert list(df["K_A"]) == [150, 150]
+    assert "K_A" not in set(df.columns) - {"K_A"}
+
+    # A single-species run does write bound_fraction_A, whatever the other runs are.
+    with pytest.raises(ValueError, match="bound_fraction_A"):
+        cmp_mod.compare_caches([cache(one_a), cache()], labels=["x", "y"],
+                               descriptor_fn=lambda n: {"bound_fraction_A": "ctrl"} if n == "y" else {},
+                               include_lineage=False)
+
+    # An explicit spec decides the columns, as it decides the species map.
+    df = cmp_mod.compare_caches([cache(mixture)], labels=["ab"], species_spec="Only:1x2",
+                                descriptor_fn=lambda n: {"K_A": 150}, include_lineage=False)
+    assert list(df["K_A"]) == [150]
+
+    # A real mixture still protects its own measurement.
+    with pytest.raises(ValueError, match="K_A"):
+        cmp_mod.compare_caches([cache(mixture)], labels=["ab"],
+                               descriptor_fn=lambda n: {"K_A": 150}, include_lineage=False)
+
+
+def test_the_report_says_one_thing_about_periodic_boundaries():
+    """The methods section and the run configuration table cannot disagree."""
+    from oligomer_analysis import report
+
+    meta = {"contact_mode": "min_atom", "cutoff_contact": 4.5}
+    fallback = dict(meta, fallback_box=[100.0, 100.0, 100.0, 90.0, 90.0, 90.0])
+    good = [80.0, 80.0, 80.0, 90.0, 90.0, 90.0]
+    cases = {
+        "all": (meta, np.tile(good, (4, 1))),
+        "some": (meta, np.vstack([good, np.zeros((3, 6))])),
+        "none": (meta, np.tile([80.0, 0.0, 0.0, 90.0, 90.0, 90.0], (4, 1))),
+        "fallback": (fallback, np.zeros((4, 6))),
+    }
+    for expected, (m, boxes) in cases.items():
+        assert report._periodic_summary(m, boxes) == expected, expected
+        methods = report._periodic_phrase(m, boxes)
+        config = report._periodic_config_row(m, boxes)
+        methods_periodic = "with periodic-boundary-safe unwrapping" in methods
+        config_periodic = not config.startswith("none")
+        assert methods_periodic == config_periodic, f"{expected}: {methods!r} vs {config!r}"
+        if expected == "some":
+            # Both say how many frames, and neither claims the whole run.
+            assert "1 of 4 frames" in methods and "1 of 4 frames" in config
+    # A degenerate box is no box, as Stage A reads it.
+    assert "without periodic images" in report._periodic_phrase(*cases["none"])
+    assert "1 of 4 frames" in report._periodic_phrase(*cases["some"])
+
+
+def test_the_interactive_network_draws_only_recorded_links():
+    """The static figures stopped inventing split-merge links; so does this one."""
+    from oligomer_analysis import interactive, lineage
+
+    result = _split_merge_result()
+    recorded = {(p, c) for p, c, ev in lineage.ancestry_edges(result) if ev is not None}
+    _seg, events, *_ = interactive.build_temporal_network_dataframe(result)
+    drawn = set(zip(events["parent_id"], events["child_id"])) if len(events) else set()
+    assert drawn == recorded, f"phantom links {sorted(drawn - recorded)}"
+
+
+def test_the_regeneration_command_survives_the_strings_a_title_can_hold():
+    import shlex
+
+    from oligomer_analysis.lineage import TargetStateConfig
+    from oligomer_analysis.plotting_common import PlotCalibration
+    from oligomer_analysis import report
+
+    cal = PlotCalibration(time_per_frame=0.5, time_unit="ns (sim)")
+    tc = TargetStateConfig(min_size=10, min_duration=2, min_contribution=0.7)
+    for title in ['a\\"b', "line1\nline2", "-foo", "cost $5 `date`", "a 'quoted' run"]:
+        command = report._regenerate_command("c.npz", "out.html", 1, tc, cal, title=title)
+        words = shlex.split(command, posix=True)
+        assert f"--title={title}" in words, f"{title!r} came back as {words[-1]!r}"
+    # A threshold no option can set is said, not silently dropped.
+    split = TargetStateConfig(min_size=10, min_duration=2, min_contribution=0.7,
+                              on_path_contribution_threshold=0.5)
+    text = report._regenerate_command("c.npz", "o.html", 1, split, cal)
+    assert "0.5" in text and "on-pathway contribution threshold" in text
+
+
+def test_a_gap_nobody_analysed_is_not_a_lifetime():
+    """An oligomer seen at frames 0 and 1 did not live to frame 100."""
+    from oligomer_analysis.monitor import _closing_step
+
+    assert _closing_step(np.array([0, 5, 10]), np.array([0, 5])) == (5, True)
+    assert _closing_step(np.array([0, 1, 100, 101]), np.array([0, 1, 100])) == (1, True)
+    step, closed = _closing_step(np.array([0, 1, 100]), np.array([0, 1]))
+    assert (step, closed) == (1, False), "the 99-frame gap was drawn as life"
+    assert _closing_step(np.array([0, 1, 100]), np.array([1]))[1] is False
+
+
+def test_a_wide_table_in_the_manual_hides_the_build_directory():
+    import sys as _sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs" / "manual"))
+    import build as manual_build
+
+    assert "_pagescan" in manual_build.BUILD_CONTENTS
+    row = manual_build._csv_as_table.__doc__
+    assert row  # the helper exists; its behaviour is checked below
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "wide.csv"
+        path.write_text("label,where,note\nr1," + str(Path(tmp) / "growth.npz") + ",a|b\n",
+                        encoding="utf-8")
+        text = manual_build._csv_as_table(path, "out/wide.csv", 4,
+                                          rewrite=lambda t: str(t).replace(tmp, "out"))
+        assert tmp.split("\\")[-1] not in text, "the build directory reached the page"
+        assert "a\\|b" in text, "a pipe in a cell was left to break the column"
+
+
+def test_a_pickle_without_slots_keeps_its_fields():
+    from oligomer_analysis.species import SpeciesMap
+
+    restored = SpeciesMap.__new__(SpeciesMap)
+    restored.__setstate__(({"names": ["A", "B"],
+                            "seg_species": np.array([0, 1], dtype=np.int16)}, None))
+    assert list(restored.names) == ["A", "B"]
 

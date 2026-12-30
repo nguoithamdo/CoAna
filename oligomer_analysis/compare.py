@@ -336,28 +336,38 @@ def compare_caches(
     descriptor_cols: List[str] = []
     # One run with two species makes ``K_A`` a partition coefficient for the
     # whole table, even where another run has only species A: a descriptor of
-    # that name would put a condition and a measurement in one column.
-    campaign_species: List[str] = []
+    # that name would put a condition and a measurement in one column. What is
+    # reserved is what the runs actually write, run by run: a campaign of two
+    # pure controls, A and B, writes no K column at all, and refusing ``K_A``
+    # there was a false alarm; while a single-species run beside a run with no
+    # species metadata writes ``bound_fraction_A``, which the previous rule,
+    # keyed on the campaign holding more than one name, let through.
+    reserved: List[str] = []
     if descriptor_fn is not None:
         from .cache_io import read_cache_meta
         from .species import parse_species_spec
 
         for cache in caches:
             try:
-                # Only the metadata: the arrays of every run in a sweep are not
-                # read to find out what its species are called.
-                meta = cache.meta if hasattr(cache, "meta") else read_cache_meta(str(cache))
-                if kwargs.get("species_spec") is None and not meta.get("species"):
+                names: List[str] = []
+                if kwargs.get("species_spec") is not None:
+                    # An explicit spec overrides the cache's own metadata, as
+                    # SpeciesMap.from_cache does, so the columns follow it.
+                    names = [n for n, _b, _c in parse_species_spec(kwargs["species_spec"])]
+                else:
+                    # Only the metadata: the arrays of every run in a sweep are
+                    # not read to find out what its species are called.
+                    meta = cache.meta if hasattr(cache, "meta") else read_cache_meta(str(cache))
+                    names = [str(d["name"]) for d in (meta.get("species") or [])]
+                if not names:
                     continue
-                stored = meta.get("species") or []
-                names = ([str(d["name"]) for d in stored] if stored
-                         else [n for n, _b, _c in parse_species_spec(kwargs["species_spec"])])
-                for name in names:
-                    if name not in campaign_species:
-                        campaign_species.append(name)
+                written = ([f"bound_fraction_{n}" for n in names] if len(names) == 1
+                           else species_columns(names, "compare"))
+                for column in written:
+                    if column not in reserved:
+                        reserved.append(column)
             except Exception:  # noqa: BLE001 - an unreadable cache is reported per row below
                 continue
-    reserved = species_columns(campaign_species, "compare") if len(campaign_species) > 1 else []
     for cache, label in zip(caches, labels):
         name = label
         if name is None and isinstance(cache, (str, os.PathLike)):

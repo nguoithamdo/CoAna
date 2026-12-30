@@ -557,15 +557,38 @@ UNKNOWN = "(not documented in this version; see the command's `--help`)"
 
 #: Which CSV a column came from, from the file name the command writes it to.
 #: Only the tables that write per-species columns need an entry.
+#: A table whose rows name the species, so no column of it is ever a species
+#: column: ``coana partition`` writes one row per species, and ``K_tau`` there
+#: is the autocorrelation time of the K series whatever the species are called.
+PLAIN = "plain"
+
 _TABLE_OF_FILE = {
     "species.csv": "species",
-    "partition.csv": "partition",
     "compare.csv": "compare",
+    "runs.csv": "compare",
     "lineages.csv": "lineages",
     "roots.csv": "roots",
     "directed_fates.csv": "roots",
+    "root_routes.csv": "roots",
     "segment_states.csv": "segment_states",
     "segment_timeseries.csv": "segment_states",
+    "segment_series.csv": "segment_states",
+    # Written with the species in a column of their own.
+    "partition.csv": PLAIN,
+    "chemistry.csv": PLAIN,
+    "chemistry_per_lineage.csv": PLAIN,
+    "hotspots.csv": PLAIN,
+    "mechanism.csv": PLAIN,
+    "residences.csv": PLAIN,
+    "lifetimes.csv": PLAIN,
+    "survival_table.csv": PLAIN,
+    "time_to_target.csv": PLAIN,
+    "per_size_rates.csv": PLAIN,
+    "segment_features.csv": PLAIN,
+    "lineage_features.csv": PLAIN,
+    "root_match.csv": PLAIN,
+    "convergence.csv": PLAIN,
+    "transitions.csv": PLAIN,
 }
 
 
@@ -573,6 +596,8 @@ def _patterns_of_table(table: str):
     """The species patterns a table writes, in the spelling used here."""
     from .species import _SPECIES_COLUMNS_BY_TABLE
 
+    if table == PLAIN:
+        return set()
     patterns = set(_SPECIES_COLUMNS_BY_TABLE.get(table, ()))
     if table == "species":
         patterns |= {"contacts_{a}_{b}"}
@@ -609,12 +634,18 @@ def describe(column: str, *, species=(), table: Optional[str] = None, _depth: in
     """
     name = str(column)
     if table is not None:
+        # The table was named, so only the species columns it writes are
+        # considered. Falling back to every pattern afterwards, as this did,
+        # gave back the reading the caller asked to rule out.
         for text in _species_description(name, species, table=table):
             return text
-    if name in DESCRIPTIONS:
+        if name in DESCRIPTIONS:
+            return DESCRIPTIONS[name]
+    elif name in DESCRIPTIONS:
         return DESCRIPTIONS[name]
-    for text in _species_description(name, species):
-        return text
+    else:
+        for text in _species_description(name, species):
+            return text
     if _depth > 0:
         # Resolving the stem of a suffix: the patterns may answer, but no
         # further suffix is stripped.
@@ -628,7 +659,7 @@ def describe(column: str, *, species=(), table: Optional[str] = None, _depth: in
     for bound, phrase in (("_lo", "lower"), ("_hi", "upper")):
         if name.endswith(bound) and len(name) > len(bound):
             stem = name[: -len(bound)]
-            if any(stem.startswith(p) for p in _BOUNDED) and describe(stem, species=species, _depth=1) != UNKNOWN:
+            if any(stem.startswith(p) for p in _BOUNDED) and describe(stem, species=species, table=table, _depth=1) != UNKNOWN:
                 return f"{phrase} end of the confidence interval for `{stem}`"
     for pattern, template in _PATTERNS:
         m = re.match(pattern, name)
@@ -640,12 +671,12 @@ def describe(column: str, *, species=(), table: Optional[str] = None, _depth: in
         tail = "_" + stat
         if name.endswith(tail) and len(name) > len(tail):
             stem = name[: -len(tail)]
-            if describe(stem, species=species, _depth=1) != UNKNOWN:
+            if describe(stem, species=species, table=table, _depth=1) != UNKNOWN:
                 return template.format(stem=f"`{stem}`")
     for suffix, template in _SUFFIXES:
         if name.endswith(suffix) and len(name) > len(suffix):
             stem = name[: -len(suffix)]
-            if describe(stem, species=species, _depth=1) != UNKNOWN:
+            if describe(stem, species=species, table=table, _depth=1) != UNKNOWN:
                 return template.format(stem=f"`{stem}`")
     return UNKNOWN
 
@@ -666,6 +697,8 @@ def _species_description(name: str, species=(), table: Optional[str] = None):
                 yield template.format(rest=s, a=s, b=s)
                 return
     # contacts_<A>_<B> names two species, so it is matched as a pair.
+    if table is not None and "contacts_{a}_{b}" not in _patterns_of_table(table):
+        return
     for a in sorted(species or (), key=len, reverse=True):
         for b in sorted(species or (), key=len, reverse=True):
             if name == f"contacts_{a}_{b}":

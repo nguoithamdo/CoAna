@@ -265,8 +265,11 @@ class SpeciesMap:
         version allowed and went on overwriting the columns they collide with.
         """
         if isinstance(state, tuple) and len(state) == 2:
-            _, slots = state
-            state = dict(slots or {})
+            # (instance dict, slots dict): a pickle from a version without
+            # slots fills the first and leaves the second empty, and taking
+            # only the second threw its fields away.
+            mapping, slots = state
+            state = {**(mapping or {}), **(slots or {})}
         for field_name, value in dict(state).items():
             object.__setattr__(self, field_name, value)
         self.__post_init__()

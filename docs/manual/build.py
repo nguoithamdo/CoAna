@@ -129,12 +129,21 @@ class Runner:
                 "MPLBACKEND": "Agg"}
 
     def _tables(self) -> Dict[Path, tuple]:
-        """Every table under ``out`` with its size and modification time."""
+        """Every table under ``out``, with enough of it to notice a rewrite.
+
+        Size and modification time alone miss a --keep rebuild that writes the
+        same number of bytes inside one timestamp tick, and the table then
+        vanishes from the column reference. The contents decide instead; these
+        files are small.
+        """
+        import hashlib
+
         found: Dict[Path, tuple] = {}
         for path in self.out.rglob("*"):
             if path.is_file() and path.suffix.lower() in (".csv", ".tsv"):
                 st = path.stat()
-                found[path] = (st.st_size, st.st_mtime_ns)
+                digest = hashlib.md5(path.read_bytes()).hexdigest() if st.st_size < (64 << 20) else ""
+                found[path] = (st.st_size, digest)
         return found
 
     def _record_products(self, name: str, before: Dict[Path, tuple]) -> None:
@@ -406,8 +415,9 @@ def real_run_figures(run: Runner) -> str:
     The manual has to build from a clean checkout with no private data, so this
     section exists only when ``--alpha-syn`` gave it something to show.
     """
-    names = ["alpha_whole_system", "alpha_lineage_fate", "alpha_dashboard"]
-    if not all((run.figures / f"{n}.png").exists() for n in names):
+    names = [n for n in ("alpha_whole_system", "alpha_lineage_fate", "alpha_dashboard")
+             if (run.figures / f"{n}.png").exists()]
+    if not names:
         return ""
     facts = {}
     record = run.figures / "real_run.json"
@@ -602,7 +612,7 @@ def render_file(run: Runner, spec: str) -> str:
     if head and len(lines) > head:
         lines = lines[:head] + [f"... ({len(lines) - head} more lines)"]
     if path.suffix == ".csv" and max((len(ln) for ln in lines), default=0) > _LINE_BUDGET:
-        return _csv_as_table(path, run.shown(path), head)
+        return _csv_as_table(path, run.shown(path), head, rewrite=run.shown)
     language = "csv" if path.suffix == ".csv" else "text"
     return "\n".join([f"`{run.shown(path)}`", "", f"```{language}", *lines, "```"])
 
@@ -624,7 +634,7 @@ def _short(value: str, width: int = 12) -> str:
     return f"{number:.4g}"
 
 
-def _csv_as_table(path: Path, shown: str, head: int) -> str:
+def _csv_as_table(path: Path, shown: str, head: int, rewrite=None) -> str:
     """A CSV too wide to print as text, as a table of the columns that fit.
 
     A code block of a 30-column survival table was typeset straight off the
@@ -640,7 +650,17 @@ def _csv_as_table(path: Path, shown: str, head: int) -> str:
         return f"`{shown}`\n\n```text\n(empty file)\n```"
     header, body = rows[0], rows[1:]
     wanted = body[: head or 4]
-    cells = [[_short(c) for c in row] for row in wanted]
+
+    def _cell(text: str) -> str:
+        # The same rewriting a printed file gets: a cell may hold a path, and
+        # the manual must not show where it was built. A pipe would end the
+        # column it sits in, so it is escaped.
+        if rewrite is not None:
+            text = rewrite(text)
+        return _short(text).replace("|", "\\|")
+
+    cells = [[_cell(c) for c in row] for row in wanted]
+    header = [str(h).replace("|", "\\|") for h in header]
     widths = [max(len(header[i]), *(len(r[i]) for r in cells)) if cells else len(header[i])
               for i in range(len(header))]
     keep, used = 0, 0
@@ -752,15 +772,19 @@ def check_page_bounds(pdf: Path, *, margin_pt: float = 12.0, tolerated: int = 40
         return
     edge = max(int(round(margin_pt * dpi / 72.0)), 1)
     over = []
-    for number, page in enumerate(pages, start=1):
-        grey = np.asarray(Image.open(page).convert("L"))
-        # Ink is dark; a margin band of a clean page is white but for the
-        # occasional antialiased pixel, hence the small tolerance.
-        for side, band in (("right", grey[:, -edge:]), ("left", grey[:, :edge])):
-            dark = int((band < 200).sum())
-            if dark > tolerated:
-                over.append(f"page {number} ({side}, {dark} dark pixels)")
-    shutil.rmtree(shots, ignore_errors=True)
+    try:
+        for number, page in enumerate(pages, start=1):
+            grey = np.asarray(Image.open(page).convert("L"))
+            # Ink is dark; a margin band of a clean page is white but for the
+            # occasional antialiased pixel, hence the small tolerance.
+            for side, band in (("right", grey[:, -edge:]), ("left", grey[:, :edge])):
+                dark = int((band < 200).sum())
+                if dark > tolerated:
+                    over.append(f"page {number} ({side}, {dark} dark pixels)")
+    finally:
+        # Left behind, this folder makes the next build refuse to clean its own
+        # build directory.
+        shutil.rmtree(shots, ignore_errors=True)
     if over:
         raise RuntimeError("something is typeset into the page margin: " + ", ".join(over[:8])
                            + (" and more" if len(over) > 8 else ""))
@@ -775,6 +799,7 @@ MARKER = ".coana-manual-build"
 BUILD_CONTENTS = frozenset({
     "out", "data", "figures", "manual.md", "CoAna_manual.pdf", "manual.tex",
     "gallery.json", "real_run.json", "manual.docx", "runs.json", "CoAna_manual.bbox.html",
+    "_pagescan",
 })
 
 
