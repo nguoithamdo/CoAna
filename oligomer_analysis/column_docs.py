@@ -17,7 +17,7 @@ columns the commands really write.
 from __future__ import annotations
 
 import re
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 #: Suffixes shared by many columns, applied when a name has no entry of its own.
 #: Families whose members carry ``_lo``/``_hi`` confidence bounds. A suffix is
@@ -555,7 +555,37 @@ TABLES: Dict[str, List[str]] = {
 UNKNOWN = "(not documented in this version; see the command's `--help`)"
 
 
-def describe(column: str, *, species=(), _depth: int = 0) -> str:
+#: Which CSV a column came from, from the file name the command writes it to.
+#: Only the tables that write per-species columns need an entry.
+_TABLE_OF_FILE = {
+    "species.csv": "species",
+    "partition.csv": "partition",
+    "compare.csv": "compare",
+    "lineages.csv": "lineages",
+    "roots.csv": "roots",
+    "directed_fates.csv": "roots",
+    "segment_states.csv": "segment_states",
+    "segment_timeseries.csv": "segment_states",
+}
+
+
+def _patterns_of_table(table: str):
+    """The species patterns a table writes, in the spelling used here."""
+    from .species import _SPECIES_COLUMNS_BY_TABLE
+
+    patterns = set(_SPECIES_COLUMNS_BY_TABLE.get(table, ()))
+    if table == "species":
+        patterns |= {"contacts_{a}_{b}"}
+    return patterns
+
+
+def table_of_file(name: str):
+    """The table key for a written file, or ``None`` when it has no species columns."""
+    stem = str(name).replace("\\", "/").rsplit("/", 1)[-1]
+    return _TABLE_OF_FILE.get(stem)
+
+
+def describe(column: str, *, species=(), table: Optional[str] = None, _depth: int = 0) -> str:
     """One sentence about ``column``, or a plain fallback when it is not known.
 
     A suffix is stripped once, and only when the stem can be described at all,
@@ -569,8 +599,18 @@ def describe(column: str, *, species=(), _depth: int = 0) -> str:
     generates. Pass them whenever they are known: a name such as ``A_sd`` or
     ``late`` cannot be told from a statistic by its spelling alone, and without
     the names the pattern reads ``K_A_sd`` as the spread of ``K_A``.
+
+    ``table`` is the table the column was read from (see :func:`table_of_file`).
+    With it, a name that means two things is read as the one that table writes:
+    ``K_tau`` is the partition coefficient of a species called tau in the
+    campaign table and an autocorrelation time in the partition summary, and
+    ``n_bound_A`` is the bound chains of species A in the species table even
+    when another species is called ``bound_A``.
     """
     name = str(column)
+    if table is not None:
+        for text in _species_description(name, species, table=table):
+            return text
     if name in DESCRIPTIONS:
         return DESCRIPTIONS[name]
     for text in _species_description(name, species):
@@ -610,7 +650,7 @@ def describe(column: str, *, species=(), _depth: int = 0) -> str:
     return UNKNOWN
 
 
-def _species_description(name: str, species=()):
+def _species_description(name: str, species=(), table: Optional[str] = None):
     """Yield one description when ``name`` is a column of a named species.
 
     The species are matched by name, so a species may be called anything the
@@ -620,6 +660,8 @@ def _species_description(name: str, species=()):
     """
     for s in sorted(species or (), key=len, reverse=True):
         for pattern, template in _SPECIES_FAMILIES:
+            if table is not None and pattern not in _patterns_of_table(table):
+                continue
             if name == pattern.format(s=s):
                 yield template.format(rest=s, a=s, b=s)
                 return

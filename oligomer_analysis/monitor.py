@@ -404,7 +404,10 @@ def _row_normalised(P: np.ndarray) -> bool:
     # ignore the warning in the case that matters.
     finite = A[np.isfinite(A)]
     whole = bool(np.all(finite == np.round(finite)))
-    widest = int(np.max((A > 0).sum(axis=1))) if A.size else 0
+    # Only a finite positive entry counts: an infinite cell made a sparse count
+    # matrix look wide, and the network then drew every node the same size.
+    positive = np.isfinite(A) & (A > 0)
+    widest = int(np.max(positive.sum(axis=1))) if A.size else 0
     return not (whole and widest <= 1)
 
 
@@ -809,11 +812,36 @@ def _trajectory_step(frames) -> Optional[int]:
     frames = np.asarray(frames)
     if frames.size > 1:
         diffs = np.diff(frames.astype(np.int64))
-        diffs = diffs[diffs > 0]
-        if diffs.size:
-            first = int(diffs[0])
-            return first if bool(np.all(diffs == first)) else None
+        # A repeated frame (elapsed time zero) and a frame out of order have no
+        # single physical lag between them, so neither is a stride: dropping the
+        # non-positive gaps instead let a cache of [0, 0, 5], which a plain
+        # subset by indices produces, be drawn as 2.5 ns a step.
+        if not bool(np.all(diffs > 0)):
+            return None
+        first = int(diffs[0])
+        return first if bool(np.all(diffs == first)) else None
     return 1
+
+
+def _closing_step(cache_frames, frames) -> tuple:
+    """How far past its last observation the final state of a record is drawn.
+
+    With regular sampling that is one stride. With irregular sampling it is the
+    gap to the next analysed frame, when the cache has one: closing with the
+    last observed gap instead extended an oligomer last seen at frame 100,000,
+    after a gap of 99,969 frames, to frame 199,969. A record whose last
+    observation is the cache's own last frame has no next frame to close at, so
+    it is drawn to that observation and reported as the span it was seen over.
+    """
+    cf = np.asarray(cache_frames)
+    step = _trajectory_step(cf if cf.size > 1 else frames)
+    if step is not None:
+        return int(step), True
+    last = int(np.asarray(frames)[-1])
+    later = cf[cf > last]
+    if later.size:
+        return int(np.min(later) - last), True
+    return 0, False
 
 
 PANEL_TITLES = {
@@ -844,11 +872,7 @@ def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway
         # The stride belongs to the cache: a pathway that lives for one frame
         # has no gap of its own to measure, and would otherwise be drawn and
         # annotated as if the trajectory had been analysed frame by frame.
-        step = _trajectory_step(cache.frames if np.size(cache.frames) > 1 else frames)
-        if step is None:
-            # Irregular sampling: close the staircase at the last analysed frame
-            # itself rather than invent a step after it.
-            step = int(frames[-1] - frames[-2]) if len(frames) > 1 else 1
+        step, closed = _closing_step(cache.frames, frames)
         x_end, _ = time_axis([frames[-1] + step], cal)
         # The last point only closes the final step of the staircase; a marker
         # there would claim an observation at a frame the oligomer never saw.
@@ -865,7 +889,10 @@ def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway
         spanned = int(frames[-1]) - int(frames[0]) + int(step) if len(frames) else 0
         life = (f"{spanned} frames" if cal.time_per_frame is None
                 else f"{spanned * float(cal.time_per_frame):g} {cal.time_unit}")
-        ax.text(0.98, 0.04, f"lifetime {life}", transform=ax.transAxes, ha="right", va="bottom", fontsize=6)
+        # Without a frame to close at, the number is the span between the first
+        # and the last observation, which is not the same claim as a lifetime.
+        ax.text(0.98, 0.04, f"{'lifetime' if closed else 'seen over'} {life}",
+                transform=ax.transAxes, ha="right", va="bottom", fontsize=6)
         return {}
 
     if panel_id == 2:
@@ -945,7 +972,9 @@ def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway
             dt = float(cal.time_per_frame) if cal.time_per_frame is not None else 1.0
             # lags count analysed-frame steps; on a strided cache one such step
             # is `step` trajectory frames, which is what dt refers to.
-            step = _trajectory_step(frames)
+            # The stride belongs to the cache, as in panel 1: a pathway of one
+            # frame has no gap of its own, and would be read as frame by frame.
+            step = _trajectory_step(cache.frames if np.size(cache.frames) > 1 else frames)
             if step is None:
                 # The lags count analysed-frame steps, which are not all the
                 # same length here, so no time axis can be put under them.

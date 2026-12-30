@@ -37,7 +37,7 @@ Start here. Six panels — how many oligomers, the largest and the mean size, th
 
 {{figure: lineage_graph_time}}
 
-The time layout puts every segment at its mean size against time, with connectors coloured by the event that linked them. It is the figure to use when the question is *when* something happened. Only the largest segments are labelled; labelling all of them makes the figure unreadable as soon as a run has more than a few dozen.
+The time layout puts every segment at its mean size against time, with connectors coloured by the event that linked them. It is the figure to use when the question is *when* something happened. Only a few segments are labelled, chosen by the same quantity that sets the line widths -- by default the segment's lifetime, so a long-lived dimer is named before a short-lived trimer. `node_size_by="max_size"` labels the largest instead. Labelling all of them makes the figure unreadable as soon as a run has more than a few dozen.
 
 {{figure: lineage_graph_spring}}
 
@@ -75,7 +75,7 @@ Every tracked oligomer as one line. Honest and simple, and it becomes a thicket 
 
 {{figure: pathway_heatmap}}
 
-The columns are a regular time grid rather than "the frames that happen to hold data", so the horizontal axis stays proportional to time even when oligomers appear and vanish, and no observation is dropped when the analysed frames are unevenly spaced.
+The columns are a regular time grid rather than "the frames that happen to hold data", so the horizontal axis stays proportional to time even when oligomers appear and vanish, and on the full grid no observation is dropped when the analysed frames are unevenly spaced. The grid has one column per frame of the trajectory it spans, which for sparse frame numbers is a large array: `max_frames` thins it, and a thinned grid can drop the sizes that were only ever seen in the frames it skips.
 
 ## Questions about mechanism
 

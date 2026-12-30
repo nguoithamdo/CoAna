@@ -16,6 +16,11 @@ toccolor: black
 header-includes:
   - \usepackage{fvextra}
   - \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,breakanywhere,commandchars=\\\{\}}
+  # A block whose language has no highlighter (csv, text) is typeset as plain
+  # verbatim, which does not wrap: the widest survival and rate tables ran off
+  # the right-hand edge of the page and their last columns could not be read.
+  - \RecustomVerbatimEnvironment{verbatim}{Verbatim}{breaklines,breakanywhere}
+  - \DefineVerbatimEnvironment{verbatimcustom}{Verbatim}{breaklines,breakanywhere}
   - \usepackage{microtype}
   - \setlength{\emergencystretch}{3em}
   - \usepackage{float}

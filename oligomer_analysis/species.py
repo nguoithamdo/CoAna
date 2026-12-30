@@ -138,7 +138,17 @@ _FIXED_COLUMNS_BY_TABLE = {
 
 
 def species_columns(names, table: str) -> List[str]:
-    """Every column ``table`` writes for these species, in the order written."""
+    """Every column ``table`` writes for these species.
+
+    The names are the set of columns, not the order they appear in the file:
+    the species table writes all five columns of one species before the next,
+    while this groups them by kind. Use the table itself if the order matters.
+
+    ``names`` may be any iterable; it is read into a list first, because a
+    generator handed to these helpers was consumed by the first table checked
+    and every later table then saw no species at all.
+    """
+    names = [str(n) for n in names]
     made: List[str] = []
     for pattern in _SPECIES_COLUMNS_BY_TABLE.get(table, ()):  # noqa: B007
         made.extend(pattern.format(s=n) for n in names)
@@ -159,6 +169,7 @@ def species_column_clashes(names) -> Dict[str, List[str]]:
     against a list of documented names saw neither case, and refused ``tau``
     for a name that only collides in another table.
     """
+    names = [str(n) for n in names]
     clashes: Dict[str, List[str]] = {}
     for table in _SPECIES_COLUMNS_BY_TABLE:
         made = species_columns(names, table)
@@ -218,15 +229,18 @@ class SpeciesMap:
     Attributes
     ----------
     names:
-        Species names, in topology order (e.g. ``["aSyn", "Ab40"]``).
+        Species names, in topology order (e.g. ``["aSyn", "Ab40"]``). They are
+        kept as a tuple: a list handed in and then changed by its owner used to
+        change the map with it, after the names had been checked.
     seg_species:
         ``(nseg,)`` array of indices into :attr:`names`.
     """
 
-    names: List[str]
+    names: Tuple[str, ...]
     seg_species: np.ndarray
 
     def __post_init__(self) -> None:
+        self.names = tuple(str(n) for n in self.names)
         self.seg_species = np.asarray(self.seg_species, dtype=np.int16)
         if self.seg_species.ndim != 1:
             raise ValueError("seg_species must be one-dimensional.")
@@ -242,6 +256,20 @@ class SpeciesMap:
         # spec alone let a cache written before this version, or a map built in
         # Python, go on overwriting the columns it collides with.
         check_species_names(self.names)
+
+    def __setstate__(self, state) -> None:
+        """Restore a pickled map, and check it as if it were being built.
+
+        A dataclass with slots restores its fields straight from the pickle, so
+        a map written by an earlier version came back with the names that
+        version allowed and went on overwriting the columns they collide with.
+        """
+        if isinstance(state, tuple) and len(state) == 2:
+            _, slots = state
+            state = dict(slots or {})
+        for field_name, value in dict(state).items():
+            object.__setattr__(self, field_name, value)
+        self.__post_init__()
 
     # -- constructors ------------------------------------------------------
 

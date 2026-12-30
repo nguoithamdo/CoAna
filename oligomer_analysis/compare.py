@@ -36,6 +36,10 @@ from .convergence import assess_convergence
 from .graph_tools import clusters_from_cmap
 from .lineage import build_lineages_from_cache, filter_lineages
 from .models import TargetStateConfig
+from .species import _FIXED_COLUMNS_BY_TABLE as _FIXED_BY_TABLE, species_columns
+
+#: Every column the campaign table writes whatever the species are.
+_FIXED_COMPARE_COLUMNS = tuple(_FIXED_BY_TABLE["compare"])
 
 __all__ = [
     "summarize_cache",
@@ -62,18 +66,13 @@ DEFAULT_METRICS = (
 #: would be silently overwritten rather than overwriting. Every name in
 #: DEFAULT_METRICS is reserved too: group_summary excludes metric names from its
 #: pooling check, so a descriptor wearing one would never be reported as mixed.
-_RESERVED_COLUMNS = frozenset(DEFAULT_METRICS) | {
-    # convergence block
-    "converged", "geweke_z", "relative_drift", "autocorr_time",
-    "largest_cluster_sem",
-    # species block (the K_<name>/bound_fraction_<name> columns are per species,
-    # so those are checked against the row once they exist)
-    "species", "rank_agreement",
-    # lineage block
-    "n_lineages", "n_on_pathway", "n_off_pathway", "on_fraction",
-    "lineage_min_duration", "lineage_warnings", "hetero_lineage_fraction",
-    # identity columns group_summary ignores by default
-    "label", "path", "error",
+#: Written out here once, and taken from the table definition the species guard
+#: checks against, so the two cannot drift: keeping a second list by hand left
+#: ``on_fraction_pure`` and ``on_fraction_hetero`` unreserved, and a descriptor
+#: of either name was merged and then replaced without a word.
+_RESERVED_COLUMNS = frozenset(DEFAULT_METRICS) | frozenset(_FIXED_COMPARE_COLUMNS) | {
+    # errors and the per-species columns are added where they are known
+    "error",
 }
 
 
@@ -104,6 +103,7 @@ def summarize_cache(
     include_lineage: bool = True,
     include_convergence: bool = True,
     descriptors: Optional[Dict[str, object]] = None,
+    reserved_columns: Optional[Iterable[str]] = None,
 ) -> Dict[str, object]:
     """Reduce one cache to a single row of numbers.
 
@@ -180,15 +180,19 @@ def summarize_cache(
     # here: a descriptor called K_A used to be merged and then replaced by the
     # partition coefficient of species A, with no sign in the file that the
     # condition label had ever been there.
-    reserved_species = set()
+    reserved_species = set(reserved_columns or ())
     if species_spec is not None or cache.meta.get("species"):
-        from .species import SpeciesMap, species_columns
+        from .species import SpeciesMap
 
         try:
             names = SpeciesMap.from_cache(cache, spec=species_spec).names
         except Exception:
             names = []
-        reserved_species = set(species_columns(names, "compare"))
+        # With one species there are no partition coefficients to collide with,
+        # so a descriptor may use that name here; a campaign whose other runs
+        # have two reserves them through ``reserved_columns``.
+        reserved_species |= set(species_columns(names, "compare") if len(names) > 1
+                                else [f"bound_fraction_{n}" for n in names])
     collisions = sorted(
         k for k in (descriptors or {}) if k in row or k in _RESERVED_COLUMNS or k in reserved_species
     )
@@ -330,6 +334,22 @@ def compare_caches(
     # as salt_mM then looked like a measurement and was never reported as
     # pooled. Provenance is known here, so it is carried instead of re-derived.
     descriptor_cols: List[str] = []
+    # One run with two species makes ``K_A`` a partition coefficient for the
+    # whole table, even where another run has only species A: a descriptor of
+    # that name would put a condition and a measurement in one column.
+    campaign_species: List[str] = []
+    for cache in caches:
+        try:
+            from .species import SpeciesMap
+
+            loaded = cache if hasattr(cache, "meta") else load_cache(str(cache))
+            if kwargs.get("species_spec") is not None or loaded.meta.get("species"):
+                for name in SpeciesMap.from_cache(loaded, spec=kwargs.get("species_spec")).names:
+                    if name not in campaign_species:
+                        campaign_species.append(name)
+        except Exception:  # noqa: BLE001 - an unreadable cache is reported per row below
+            continue
+    reserved = species_columns(campaign_species, "compare") if len(campaign_species) > 1 else []
     for cache, label in zip(caches, labels):
         name = label
         if name is None and isinstance(cache, (str, os.PathLike)):
@@ -340,7 +360,8 @@ def compare_caches(
                 if key not in descriptor_cols:
                     descriptor_cols.append(str(key))
             rows.append(
-                summarize_cache(cache, label=label, descriptors=descriptors, **kwargs)
+                summarize_cache(cache, label=label, descriptors=descriptors,
+                                reserved_columns=reserved, **kwargs)
             )
         except Exception as exc:  # noqa: BLE001 - reported, not swallowed
             if on_error == "raise":

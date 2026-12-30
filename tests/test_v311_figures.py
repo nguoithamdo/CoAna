@@ -1499,3 +1499,237 @@ def test_the_whole_system_figure_counts_at_the_threshold_it_was_built_with():
     assert list(df["n_bound_monomers"]) == [0, 0, 0, 0], "the panels disagree about the same frame"
     plt.close("all")
 
+
+# --------------------------------------------------------------------------- #
+# What a sixth review found
+# --------------------------------------------------------------------------- #
+
+def test_an_irregular_record_is_not_given_an_invented_interval():
+    """The staircase closes at the next analysed frame, or not at all."""
+    assert monitor._closing_step(np.array([0, 5, 10]), np.array([0, 5])) == (5, True)
+    assert monitor._closing_step(np.array([0, 1, 100, 101]), np.array([0, 1, 100])) == (1, True)
+    assert monitor._closing_step(np.array([0, 1, 100]), np.array([0, 1, 100])) == (0, False), \
+        "a record that ends with the trajectory was closed with the last gap"
+
+
+def test_a_repeated_frame_is_not_a_time_step():
+    """A cache with two copies of one frame has no single physical lag."""
+    assert monitor._trajectory_step([0, 0, 5]) is None, "elapsed time zero was read as a stride"
+    assert monitor._trajectory_step([10, 5, 0]) is None, "frames out of order were read as a stride"
+    assert monitor._trajectory_step([0, 5, 10]) == 5
+
+
+def test_an_infinite_cell_does_not_flatten_the_network():
+    """However an unmeasurable cell is written, the nodes keep their areas."""
+    base = np.zeros((4, 4))
+    base[1, 2] = base[3, 2] = 1
+    for bad in (np.inf, np.nan):
+        M = base.copy()
+        M[1, 3] = bad
+        assert monitor._row_normalised(M) is False
+        assert list(monitor._node_mass(M, np.array([1, 2, 3]), "total")) == [1.0, 2.0, 1.0]
+
+
+def test_a_report_survives_the_settings_its_own_api_accepts(tmp_path):
+    """The analysis is done by then: nothing may be lost writing the metadata."""
+    import oligomer_analysis as oa
+    from oligomer_analysis import species
+    from synthetic import cache_from_cmaps
+
+    cache = cache_from_cmaps([np.array([[0, 5], [5, 0]], dtype=np.int32)] * 3)
+    out = tmp_path / "r.html"
+    oa.generate_html_report(cache, out, verbose=False,
+                            lineage_kwargs={"species_map": species.SpeciesMap.from_spec("A:1x1,B:1x1"),
+                                            "overlap_min": np.int64(1)})
+    assert out.exists() and "species_map" in out.read_text(encoding="utf-8")
+
+
+def test_two_reports_with_different_fates_record_different_settings(tmp_path):
+    import re
+
+    import oligomer_analysis as oa
+    from synthetic import cache_from_cmaps
+
+    cache = cache_from_cmaps([np.array([[0, 5], [5, 0]], dtype=np.int32)] * 3)
+    blocks = []
+    for off in (0.30, 0.55):
+        out = tmp_path / f"r{off}.html"
+        oa.generate_html_report(cache, out, verbose=False,
+                                target_config=oa.TargetStateConfig(min_size=4, min_duration=2,
+                                                                   off_path_contribution_threshold=off))
+        # The settings block is HTML-escaped in the page.
+        found = re.search(r"off_path_contribution_threshold&quot;: ([0-9.]+)",
+                          out.read_text(encoding="utf-8"))
+        assert found, "the off-pathway threshold is not recorded at all"
+        blocks.append(found.group(1))
+    assert blocks[0] != blocks[1], "the threshold that decided the fates is not recorded"
+
+
+def test_the_regeneration_command_parses_back_to_the_settings_used():
+    import shlex
+    from pathlib import Path as _Path
+
+    import oligomer_analysis as oa
+    from oligomer_analysis import cli, report
+
+    cmd = report._regenerate_command(_Path("data/one run.npz"), _Path("html/one file.html"), 2,
+                                     oa.TargetStateConfig(min_size=6, min_duration=2,
+                                                          min_contribution=0.6),
+                                     {"time_per_frame": 0.123456789, "time_unit": "ns (sim)",
+                                      "max_oligomer_size": 12},
+                                     include_lineage=False, max_table_rows=2, author="A", title="B")
+    args = cli._build_parser().parse_args(shlex.split(cmd, posix=True)[1:])
+    assert args.cache.endswith("one run.npz") and "data" in args.cache, "the folder was dropped"
+    assert args.no_lineage is True and args.max_table_rows == 2
+    assert args.author == "A" and args.title == "B" and args.max_size == 12
+    assert args.time_per_frame == pytest.approx(0.123456789, rel=0, abs=0), "the time step was rounded"
+    assert args.time_unit == "ns (sim)" and args.min_contribution == pytest.approx(0.6)
+
+
+def test_the_methods_section_does_not_claim_a_box_the_cache_lacks(tmp_path):
+    from oligomer_analysis import report
+
+    with_box = report._contact_methods_text({"contact_mode": "min_atom", "cutoff_contact": 4.5})
+    no_box = report._contact_methods_text({"contact_mode": "min_atom", "cutoff_contact": 4.5,
+                                           "fallback_box": [100.0, 100.0, 100.0]})
+    assert "periodic-boundary-safe" in with_box
+    assert "without periodic images" in no_box, "a boxless cache was credited with a correction"
+    assert "does not record which engine" in report._engine_methods_text("")
+
+
+def test_a_coarsened_heatmap_stops_with_the_trajectory():
+    from oligomer_analysis import report
+
+    grid = report._frame_grid(np.array([0, 31, 100000]))
+    assert int(grid[-1]) <= 100000, "a column was added past the last frame"
+    step = report._grid_step(grid)
+    assert int(grid[-1]) + step > 100000, "the last column does not contain the last frame"
+    _g, _occ, _analysed, n_obs = report._size_time_grid([[frozenset({0, 1})], [], [frozenset({0, 1})]],
+                                                        np.array([0, 31, 100000]), 2)
+    assert int(n_obs[-1]) == 1 and int(n_obs.sum()) == 3
+
+
+def test_the_heatmap_caption_says_what_a_column_holds():
+    from oligomer_analysis import report
+
+    three = [[frozenset({0, 1})]] * 3
+    assert "in each analysed frame" in report._heatmap_caption(three, np.array([0, 5, 10]))
+    coarse = report._heatmap_caption(three, np.array([0, 31, 100000]))
+    assert "mean number of clusters" in coarse and "trajectory frames" in coarse
+
+
+@pytest.fixture(scope="module")
+def mixture_cache(tmp_path_factory):
+    """A real two-species cache, built by the precompute command itself."""
+    import subprocess
+    import sys as _sys
+
+    import oligomer_analysis as oa
+
+    work = tmp_path_factory.mktemp("mixture")
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs" / "manual" / "scripts"))
+    import make_demo_system
+
+    make_demo_system.build(work)
+    subprocess.run(
+        [_sys.executable, "-m", "oligomer_analysis", "precompute", "--traj",
+         str(work / "demo_mixture.gro"), "--cutoff", "6.5", "--intra-exclude", "0",
+         "--species", "A:8x12,B:4x6", "-o", str(work / "m.npz")],
+        check=True, capture_output=True,
+    )
+    return oa.load_cache(str(work / "m.npz"))
+
+
+def test_a_campaign_column_cannot_hold_a_condition_and_a_measurement(mixture_cache):
+    from oligomer_analysis import compare
+    from synthetic import cache_from_cmaps
+
+    for name in ("on_fraction_pure", "on_fraction_hetero"):
+        with pytest.raises(ValueError, match="collide"):
+            compare.summarize_cache(mixture_cache, descriptors={name: "salt"})
+    single = cache_from_cmaps([np.array([[0, 1], [1, 0]], dtype=np.int32)] * 3)
+    single.meta["species"] = [dict(name="A", beads=1, count=2)]
+    # Alone, this run writes no partition coefficient, so the name is free.
+    assert compare.summarize_cache(single, descriptors={"K_A": "salt"},
+                                   include_lineage=False)["K_A"] == "salt"
+    # In a campaign whose other run has two species, it is not.
+    with pytest.raises(ValueError, match="collide"):
+        compare.compare_caches([single, mixture_cache], labels=["one", "two"],
+                               descriptor_fn=lambda n: {"K_A": 150} if n == "one" else {},
+                               include_lineage=False)
+
+
+def test_a_restored_or_mutated_species_map_is_still_checked():
+    import pickle
+
+    from oligomer_analysis.species import SpeciesMap
+
+    sm = SpeciesMap(names=["aSyn", "Ab40"], seg_species=np.array([0, 0, 1]))
+    assert list(pickle.loads(pickle.dumps(sm)).names) == ["aSyn", "Ab40"]
+    names = ["A", "B"]
+    live = SpeciesMap(names, np.array([0, 1]))
+    names[0] = "segments"
+    assert list(live.names) == ["A", "B"], "the map followed a list its owner changed"
+    restored = SpeciesMap.__new__(SpeciesMap)
+    with pytest.raises(ValueError, match="cannot be told apart"):
+        restored.__setstate__({"names": ["segments", "B"],
+                               "seg_species": np.array([0, 0, 1], dtype=np.int16)})
+
+
+def test_the_species_helpers_take_any_sequence():
+    from oligomer_analysis import species
+
+    assert species.species_column_clashes(iter(["A", "A_sd"])) == species.species_column_clashes(["A", "A_sd"])
+    assert species.species_columns(iter(["A", "B"]), "partition") == ["n_A", "n_B", "x_A", "x_B", "K_A", "K_B"]
+
+
+def test_a_column_is_described_as_the_table_it_came_from_writes_it():
+    from oligomer_analysis import column_docs
+
+    assert "partition coefficient" in column_docs.describe("K_tau", species=["tau", "B"], table="compare")
+    assert "autocorrelation" in column_docs.describe("K_tau", species=["tau", "B"])
+    assert column_docs.describe("n_bound_A", species=["A", "bound_A"], table="species") == \
+        column_docs.describe("n_bound_A", species=["A"])
+    assert column_docs.table_of_file("out/species.csv") == "species"
+    assert column_docs.table_of_file("graphs/transitions.csv") is None
+
+
+def test_the_lineage_graphs_draw_only_the_links_the_tracker_recorded(tmp_path):
+    """A split-merge shares chains between some pairs, not all of them."""
+    import re
+
+    import oligomer_analysis as oa
+    from oligomer_analysis import lineage_plots, network
+    from oligomer_analysis.lineage import ancestry_edges
+    from synthetic import cache_from_cmaps
+
+    def cmap(groups, nseg=6):
+        m = np.zeros((nseg, nseg), dtype=np.int32)
+        for members in groups:
+            members = sorted(members)
+            for i, a in enumerate(members):
+                for b in members[i + 1:]:
+                    m[a, b] = m[b, a] = 5
+        return m
+
+    cache = cache_from_cmaps([cmap([{0, 1, 2, 3}, {4, 5}]), cmap([{0, 1}, {2, 3, 4, 5}])])
+    result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+    recorded = {(p, c) for p, c, _ in ancestry_edges(result)}
+    assert recorded == {("seg0", "seg2"), ("seg0", "seg3"), ("seg1", "seg3")}
+    _fig, ax = lineage_plots.plot_lineage_graph(result, layout="time")
+    drawn = sum(1 for line in ax.lines if abs(line.get_linewidth() - 0.5) < 1e-9)
+    assert drawn == 3, "the time layout drew a link between segments that share no chain"
+    out = tmp_path / "g.gexf"
+    network.write_lineage_gexf(result, out)
+    exported = set(re.findall(r'source="(\w+)" target="(\w+)"', out.read_text(encoding="utf-8")))
+    assert exported == recorded, "the exported graph has edges CoAna's own fates do not"
+    plt.close("all")
+
+
+def test_a_result_can_still_be_built_from_positional_arguments():
+    """A new field may not take the place of one callers already pass."""
+    from oligomer_analysis.models import LineageTrackingResult, TargetStateConfig
+
+    r = LineageTrackingResult([[]], [], [], [], TargetStateConfig(), None, ["a warning"])
+    assert r.warnings == ["a warning"] and r.inter_thresh is None
+

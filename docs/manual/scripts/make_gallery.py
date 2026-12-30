@@ -50,13 +50,15 @@ CAPTIONS = {
 }
 
 
-def _save(fig, path: Path, dpi: int, name: str, manifest: Dict[str, dict], *, strict: bool = True) -> None:
+def _save(fig, path: Path, dpi: int, name: str, manifest: Dict[str, dict], *, strict: bool = True,
+          captions: Optional[Dict[str, str]] = None) -> None:
     problems = audit_figure(fig)
     if problems and strict:
         raise RuntimeError(f"{name}: " + "; ".join(problems))
     fig.savefig(path, dpi=dpi)
     plt.close(fig)
-    manifest[name] = {"file": path.name, "caption": CAPTIONS.get(name, name),
+    captions = CAPTIONS if captions is None else captions
+    manifest[name] = {"file": path.name, "caption": captions.get(name, name),
                       "width_in": round(float(fig.get_size_inches()[0]), 2),
                       "problems": problems}
     print(f"  {name}: {'ok' if not problems else 'PROBLEMS: ' + '; '.join(problems)}", flush=True)
@@ -66,6 +68,9 @@ def draw_all(cache_path: Path, out_dir: Path, dpi: int, alpha_syn: Optional[Path
              real_time_per_frame: float = 1.0, real_time_unit: str = "ns") -> Dict[str, dict]:
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest: Dict[str, dict] = {}
+    # One copy per call: filling the module-level templates in place left the
+    # second gallery of a session describing the first one's system.
+    captions: Dict[str, str] = dict(CAPTIONS)
     real_facts: Dict[str, object] = {}
     cache = oa.load_cache(str(cache_path))
     style = PlotCalibration(time_per_frame=0.5, time_unit="ns")
@@ -142,30 +147,40 @@ def draw_all(cache_path: Path, out_dir: Path, dpi: int, alpha_syn: Optional[Path
         span = (int(real.frames[-1]) - int(real.frames[0])) * float(real_time_per_frame) if n_frames else 0.0
         span_text = (f"{span / 1000:.2f} us" if real_time_unit == "ns" and span >= 1000
                      else f"{span:g} {real_time_unit}")
-        CAPTIONS["alpha_whole_system"] = CAPTIONS["alpha_whole_system"].format(
+        captions["alpha_whole_system"] = CAPTIONS["alpha_whole_system"].format(
             detail=f": {n_chains} chains, {n_frames} analysed frames spanning {span_text} at "
                    f"{real_time_per_frame:g} {real_time_unit} per trajectory frame")
         n_lineages = len(real_result.lineages)
         n_on = sum(1 for lin in real_result.lineages if getattr(lin, "classification", "") == "on-pathway")
-        CAPTIONS["alpha_lineage_fate"] = CAPTIONS["alpha_lineage_fate"].format(
+        captions["alpha_lineage_fate"] = CAPTIONS["alpha_lineage_fate"].format(
             fates=f": {n_lineages} lineages, {n_on} of them on-pathway")
         real_facts.update(n_chains=n_chains, n_frames=n_frames, span=span, time_unit=real_time_unit,
                           time_per_frame=float(real_time_per_frame), span_text=span_text,
                           n_lineages=n_lineages, n_on_pathway=n_on)
 
         fig, _, _ = lineage_plots.plot_whole_system_background(real, real_result, calibration=real_style)
-        _save(fig, out_dir / "alpha_whole_system.png", dpi, "alpha_whole_system", manifest)
+        _save(fig, out_dir / "alpha_whole_system.png", dpi, "alpha_whole_system", manifest,
+              captions=captions)
 
         fig, _ = lineage_plots.plot_lineage_fate(real_result, calibration=real_style)
-        _save(fig, out_dir / "alpha_lineage_fate.png", dpi, "alpha_lineage_fate", manifest)
+        _save(fig, out_dir / "alpha_lineage_fate.png", dpi, "alpha_lineage_fate", manifest,
+              captions=captions)
 
         real_legacy = analyze_from_cache(real, inter_thresh=1, size_thresh=2, continue_min_size=1,
                                          overlap_min=1, shrink_tolerance=2, dur_store_min=5, do_plots=False)
-        real_finished = real_legacy["finished"]
-        real_label = max(real_finished, key=lambda p: max(p.sizes) if len(p.sizes) else 0).label
-        out = monitor.monitor_oligomer_label(real, real_finished, real_label, inter_thresh=1, show=False,
-                                            calibration=real_style)
-        _save(out["figure"], out_dir / "alpha_dashboard.png", dpi, "alpha_dashboard", manifest)
+        real_finished = [p for p in real_legacy["finished"] if len(p.sizes)]
+        if real_finished:
+            real_label = max(real_finished, key=lambda p: max(p.sizes)).label
+            out = monitor.monitor_oligomer_label(real, real_finished, real_label, inter_thresh=1, show=False,
+                                                 calibration=real_style)
+            _save(out["figure"], out_dir / "alpha_dashboard.png", dpi, "alpha_dashboard", manifest,
+                  captions=captions)
+        else:
+            # Nothing in this run lived the five frames the legacy tracker keeps,
+            # so there is no dashboard to draw. An unguarded max() over the empty
+            # selection used to stop the whole manual here.
+            print("  alpha_dashboard: skipped, no pathway of this run lasts five analysed frames",
+                  flush=True)
 
     (out_dir / "gallery.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     if real_facts:
@@ -180,7 +195,9 @@ def main() -> int:
     ap.add_argument("--dpi", type=int, default=300)
     ap.add_argument("--alpha-syn", type=Path, default=None)
     ap.add_argument("--real-time-per-frame", type=float, default=1.0,
-                    help="time per analysed frame of the real cache, for its axes and caption")
+                    help="time per TRAJECTORY frame of the real cache, for its axes and caption. "
+                         "A cache strided every 5 frames still takes the time of one frame here, "
+                         "not of one analysed frame: the span is measured on the frame numbers")
     ap.add_argument("--real-time-unit", default="ns")
     args = ap.parse_args()
     manifest = draw_all(args.cache, args.out_dir, args.dpi, args.alpha_syn,

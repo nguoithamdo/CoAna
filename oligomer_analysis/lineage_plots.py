@@ -22,7 +22,7 @@ from typing import Optional
 
 import numpy as np
 
-from .lineage import representative_pathways_for_lineages
+from .lineage import ancestry_edges, representative_pathways_for_lineages
 from .models import ContactCache, LineageTrackingResult
 from .monitor import monitor_oligomer_label
 from .system_analysis import build_system_summary_dataframe
@@ -290,16 +290,15 @@ def plot_lineage_graph(
         for k, seg in enumerate(result.segments):
             ypos[seg.segment_id] = seg.mean_size + jitter[k]
         seg_by_id = {seg.segment_id: seg for seg in result.segments}
-        for ev in result.events:
-            for parent in ev.parent_segment_ids:
-                for child in ev.child_segment_ids:
-                    ps, cs = seg_by_id.get(parent), seg_by_id.get(child)
-                    if ps is None or cs is None or not ps.frames or not cs.frames:
-                        continue
-                    # from the right edge of the parent, not from its last frame
-                    xs, _ = time_axis([ps.end_frame + _frame_step(ps.frames, step), cs.start_frame], cal)
-                    ax.plot(xs, [ypos[parent], ypos[child]], color=EVENT_COLORS.get(ev.event_type, PALETTE['grey']),
-                            linewidth=0.5, alpha=0.8, zorder=1, solid_capstyle='butt')
+        for parent, child, ev in ancestry_edges(result):
+            ps, cs = seg_by_id.get(parent), seg_by_id.get(child)
+            if ps is None or cs is None or not ps.frames or not cs.frames:
+                continue
+            # from the right edge of the parent, not from its last frame
+            xs, _ = time_axis([ps.end_frame + _frame_step(ps.frames, step), cs.start_frame], cal)
+            colour = EVENT_COLORS.get(ev.event_type, PALETTE['grey']) if ev is not None else PALETTE['grey']
+            ax.plot(xs, [ypos[parent], ypos[child]], color=colour,
+                    linewidth=0.5, alpha=0.8, zorder=1, solid_capstyle='butt')
         order = sorted(range(len(result.segments)), key=lambda i: CLASS_ORDER.index(seg_class[i]) if seg_class[i] in CLASS_ORDER else 3, reverse=True)
         for k in order:
             seg = result.segments[k]
@@ -336,10 +335,8 @@ def plot_lineage_graph(
     G = nx.DiGraph()
     for k, (seg, node_area) in enumerate(zip(result.segments, scaled_sizes)):
         G.add_node(seg.segment_id, size=float(node_area), color=CLASS_COLORS.get(seg_class[k], PALETTE['grey']))
-    for ev in result.events:
-        for parent in ev.parent_segment_ids:
-            for child in ev.child_segment_ids:
-                G.add_edge(parent, child, event_type=ev.event_type)
+    for parent, child, ev in ancestry_edges(result):
+        G.add_edge(parent, child, event_type=(ev.event_type if ev is not None else "unknown"))
     n = max(G.number_of_nodes(), 1)
     pos = nx.spring_layout(G, seed=layout_seed, k=1.6 / np.sqrt(n), iterations=200)
     fig, ax = new_figure(width='double', height=5.0, figsize=figsize, calibration=cal)

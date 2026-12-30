@@ -180,14 +180,20 @@ def _contact_methods_text(meta: dict) -> str:
     """
     mode = str(meta.get("contact_mode", "residue_cog"))
     cutoff = meta.get("cutoff_contact")
+    # Periodic images are only taken into account where the frames carried a
+    # box. A cache built with --allow-no-box has none, and saying otherwise
+    # would credit it with a correction that was never applied.
+    periodic = ("with periodic-boundary-safe unwrapping" if not meta.get("fallback_box")
+                else "without periodic images, because these frames carry no box "
+                     "(the cache records a fallback box)")
     if mode == "min_atom":
         return (f"For every frame, the distance between the closest atoms of each pair of "
-                f"residue/bead groups is computed with periodic-boundary-safe unwrapping; two "
+                f"residue/bead groups is computed {periodic}; two "
                 f"residues are in contact when that distance is within "
                 f"<strong>{cutoff} &#8491;</strong>.")
     if mode == "residue_cog":
         return (f"For every frame, the centre of geometry (COG) of each residue/bead group is "
-                f"computed with periodic-boundary-safe unwrapping; two residues are in contact "
+                f"computed {periodic}; two residues are in contact "
                 f"when their COGs lie within <strong>{cutoff} &#8491;</strong>.")
     return (f"Two residues are in contact within <strong>{cutoff} &#8491;</strong> under the "
             f"contact rule <code>{html.escape(mode)}</code> recorded in the cache.")
@@ -201,21 +207,91 @@ def _engine_methods_text(engine: str) -> str:
                 "MDAnalysis 2.9 (exact agreement on contact maps, inter-monomer contacts, free/bound "
                 "counts and boxes; segment centres to ~1e-4 &#8491;). See the capabilities appendix "
                 "for the full feature set.")
-    return (f"Stage A was computed by <strong>{html.escape(str(engine) or 'an unrecorded engine')}</strong>, "
+    if not str(engine):
+        return ("This cache does not record which engine computed Stage A, so the capabilities "
+                "appendix below describes this package's CoAnaPure engine, which may not be the "
+                "one that produced it.")
+    return (f"Stage A was computed by <strong>{html.escape(str(engine))}</strong>, "
             "which is not this package's CoAnaPure engine, so the capabilities appendix below "
             "describes CoAnaPure and not the engine that produced this cache.")
 
 
-def _regenerate_command(cache_path, out_html, inter_thresh: int, tc, calibration) -> str:
-    """The command that reproduces this report, with every setting it used."""
+def _json_safe(value):
+    """The same settings, in types ``json.dumps`` can write.
+
+    The analysis had already succeeded when the report died on a species map or
+    a NumPy integer in ``lineage_kwargs``, both of which ``build_lineages_from_cache``
+    accepts: a whole run was lost at the last step for want of a converter.
+    """
+    import numpy as _np
+
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, (bool, int, float, str)) or value is None:
+        return value
+    if isinstance(value, _np.generic):
+        return _json_safe(value.item())
+    if isinstance(value, _np.ndarray):
+        return _json_safe(value.tolist())
+    describe = getattr(value, "describe", None)
+    if callable(describe):
+        try:
+            return str(describe())
+        except Exception:
+            pass
+    return repr(value)
+
+
+def _shell_quote(value) -> str:
+    """One shell word, quoted when it would otherwise be read as several.
+
+    A path with a space in it, and a unit written as "ns (sim)", were emitted
+    bare: the command then lost its directories and the parser refused the
+    rest of the line as unrecognised arguments.
+    """
+    text = str(value)
+    if text and not any(ch in text for ch in ' \t"\'()<>|&;$`*?[]#'):
+        return text
+    return '"' + text.replace('"', '\\"') + '"'
+
+
+def _number(value) -> str:
+    """A number that reads back as the number given, not a rounded copy."""
+    out = repr(float(value))
+    return out[:-2] if out.endswith(".0") else out
+
+
+def _regenerate_command(cache_path, out_html, inter_thresh: int, tc, calibration, *,
+                        include_lineage: bool = True, max_table_rows: Optional[int] = None,
+                        title: Optional[str] = None, subtitle: Optional[str] = None,
+                        author: Optional[str] = None) -> str:
+    """The command that reproduces this report, with every setting it used.
+
+    Every option it prints exists in ``coana report``; leaving one out is what
+    made the advertised command produce a different report, with the lineage
+    section back, the table lengths reset and the title gone.
+    """
     cal = _cal_of(calibration)
-    parts = [f"coana report {cache_path.name if cache_path else 'cache.npz'}",
-             f"-o {out_html.name}", f"--inter-thresh {int(inter_thresh)}",
+    parts = ["coana report", _shell_quote(cache_path if cache_path else "cache.npz"),
+             "-o", _shell_quote(out_html),
+             f"--inter-thresh {int(inter_thresh)}",
              f"--min-size {int(tc.min_size)}",
              f"--min-duration {int(tc.min_duration)}",
-             f"--min-contribution {float(tc.min_contribution):g}"]
+             f"--min-contribution {_number(tc.min_contribution)}"]
+    if not include_lineage:
+        parts.append("--no-lineage")
+    if max_table_rows is not None:
+        parts.append(f"--max-table-rows {int(max_table_rows)}")
+    if cal.max_oligomer_size is not None:
+        parts.append(f"--max-size {int(cal.max_oligomer_size)}")
     if cal.time_per_frame is not None:
-        parts.append(f"--time-per-frame {float(cal.time_per_frame):g} --time-unit {cal.time_unit}")
+        parts.append(f"--time-per-frame {_number(cal.time_per_frame)}")
+        parts.append(f"--time-unit {_shell_quote(cal.time_unit)}")
+    for flag, value in (("--title", title), ("--subtitle", subtitle), ("--author", author)):
+        if value:
+            parts.append(f"{flag} {_shell_quote(value)}")
     return " ".join(parts)
 
 
@@ -333,14 +409,35 @@ def _frame_grid(frames) -> np.ndarray:
     # grid is then coarsened until it fits, so a column still sits at the time
     # it describes: dropping to the analysed frames themselves would space three
     # frames 0, 1 and 100000 evenly and invent everything in between.
-    coarsened = False
     while span // step + 1 > _MAX_GRID_COLUMNS:
         step *= 2
-        coarsened = True
-    # A coarsened grid needs one more column, because its last column starts
-    # before the last analysed frame and has to contain it.
-    stop = int(f[-1]) + 1 + (step if coarsened else 0)
-    return np.arange(int(f[0]), stop, step, dtype=np.int64)
+    # The last column is the one holding the last analysed frame: it begins at
+    # or before that frame, so this stop includes it. Adding another step, as
+    # an earlier version did to "make room", appended a column beyond the end of
+    # the trajectory with nothing in it.
+    return np.arange(int(f[0]), int(f[-1]) + 1, step, dtype=np.int64)
+
+
+def _heatmap_caption(frames_clusters, frames) -> str:
+    """What one column of the heatmap is, which depends on how wide it had to be.
+
+    On an irregular cache the grid is coarsened until it fits, and a column then
+    covers several analysed frames: calling the colour "the number of clusters
+    in each frame" described an average as a count.
+    """
+    grid = _frame_grid(frames)
+    step = _grid_step(grid)
+    f = np.unique(np.asarray(frames, dtype=np.int64).ravel())
+    # A strided cache has wide columns holding one analysed frame each, where the
+    # mean and the count are the same number; only a column holding several
+    # needs the longer wording.
+    per_column = np.bincount(((f - int(grid[0])) // max(step, 1)).astype(np.int64)) if f.size else np.array([0])
+    if int(per_column.max()) <= 1:
+        return ("Oligomer size occupancy over time: colour gives the number of clusters of each "
+                "size in each analysed frame.")
+    return ("Oligomer size occupancy over time: each column covers "
+            f"{step} trajectory frames, and the colour gives the mean number of clusters of that "
+            "size per analysed frame within the column.")
 
 
 def _final_frame_title(cache, calibration=None) -> str:
@@ -952,8 +1049,8 @@ does not mean off-pathway.</p>
     pop_html = (
         _img(fig_hist, "Pooled size distribution of all oligomers over all frames (log count).",
              "Oligomer size histogram")
-        + _img(fig_heat, "Oligomer size occupancy over time: color gives the number of clusters "
-               "of each size in each frame.", "Size-time occupancy heatmap")
+        + _img(fig_heat, _heatmap_caption(frames_clusters_full, cache.frames),
+                "Size-time occupancy heatmap")
     )
     if len(df_olig_summary):
         pop_html += "<h3>Per-frame oligomer summary</h3>" + _df_to_html(
@@ -1015,7 +1112,15 @@ does not mean off-pathway.</p>
         "target_min_size": int(tc.min_size),
         "target_min_duration": int(tc.min_duration),
         "target_min_contribution": float(tc.min_contribution),
-        "lineage_kwargs": dict(lineage_kwargs or {}),
+        # Both thresholds decide the fates, and the on-pathway one can be
+        # overridden on its own through the legacy alias: two reports with
+        # different conclusions otherwise recorded the same settings.
+        "on_path_contribution_threshold": (None if tc.on_path_contribution_threshold is None
+                                           else float(tc.on_path_contribution_threshold)),
+        "off_path_contribution_threshold": float(tc.off_path_contribution_threshold),
+        "include_lineage": bool(include_lineage),
+        "max_table_rows": int(max_table_rows),
+        "lineage_kwargs": _json_safe(lineage_kwargs or {}),
         "time_per_frame": (None if _cal_of(calibration).time_per_frame is None
                            else float(_cal_of(calibration).time_per_frame)),
         "time_unit": _cal_of(calibration).time_unit,
@@ -1025,7 +1130,7 @@ does not mean off-pathway.</p>
         "this report.</p>"
         f"<pre class='code'>{html.escape(json.dumps(repro_cfg, indent=2))}</pre>"
         "<p>Regenerate this report from the cache at any time:</p>"
-        f"<pre class='code'>{html.escape(_regenerate_command(cache_path, out_html, inter_thresh, tc, calibration))}</pre>"
+        f"<pre class='code'>{html.escape(_regenerate_command(cache_path, out_html, inter_thresh, tc, calibration, include_lineage=include_lineage, max_table_rows=max_table_rows, title=title, subtitle=subtitle, author=author))}</pre>"
     )
     add_section("repro", "Reproducibility", repro_html)
 

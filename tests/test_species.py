@@ -37,7 +37,7 @@ def _counts(n_a=3, n_b=2, size_a=295, size_b=92):
 
 def test_from_spec_builds_contiguous_blocks():
     smap = SpeciesMap.from_spec("aSyn:295x3,Ab40:92x2")
-    assert smap.names == ["aSyn", "Ab40"]
+    assert list(smap.names) == ["aSyn", "Ab40"]
     assert smap.nseg == 5
     assert list(smap.seg_species) == [0, 0, 0, 1, 1]
     assert list(smap.counts()) == [3, 2]
@@ -64,7 +64,7 @@ def test_from_spec_rejects_malformed_and_duplicate_names():
 
 def test_auto_from_counts_groups_consecutive_equal_sizes():
     smap = SpeciesMap.auto_from_counts(_counts())
-    assert smap.names == ["sp295", "sp92"]
+    assert list(smap.names) == ["sp295", "sp92"]
     assert list(smap.seg_species) == [0, 0, 0, 1, 1]
 
 
@@ -72,7 +72,7 @@ def test_auto_from_counts_keeps_separated_blocks_distinct():
     # same size, not contiguous -> two species, not one
     smap = SpeciesMap.auto_from_counts([295, 92, 295])
     assert smap.n_species == 3
-    assert smap.names == ["sp295", "sp92", "sp295_2"]
+    assert list(smap.names) == ["sp295", "sp92", "sp295_2"]
 
 
 def test_from_cache_uniform_gives_single_species():
@@ -85,7 +85,7 @@ def test_from_cache_uniform_gives_single_species():
 def test_from_cache_uses_monomer_atom_counts():
     cache = _Cache(np.zeros((2, 5, 5)), meta={"monomer_atom_counts": _counts()})
     smap = SpeciesMap.from_cache(cache, spec="aSyn:295x3,Ab40:92x2")
-    assert smap.names == ["aSyn", "Ab40"]
+    assert list(smap.names) == ["aSyn", "Ab40"]
     assert smap.describe() == "aSyn x3, Ab40 x2".replace(" x", "x")
 
 

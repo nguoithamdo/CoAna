@@ -63,6 +63,11 @@ class Runner:
         for d in (self.out, self.data, self.figures):
             d.mkdir(parents=True, exist_ok=True)
         self.records: Dict[str, dict] = {}
+        # Which file each step wrote, recorded as it runs. Deciding by
+        # modification time instead let a clock difference or a coarse
+        # filesystem timestamp drop a table the build had just produced, or
+        # describe a stale one as current.
+        self.produced: Dict[Path, str] = {}
         self.values: Dict[str, str] = {}
 
     # the path the manual shows instead of the build directory
@@ -123,6 +128,20 @@ class Runner:
                 "PYTHONIOENCODING": "utf-8",
                 "MPLBACKEND": "Agg"}
 
+    def _tables(self) -> Dict[Path, tuple]:
+        """Every table under ``out`` with its size and modification time."""
+        found: Dict[Path, tuple] = {}
+        for path in self.out.rglob("*"):
+            if path.is_file() and path.suffix.lower() in (".csv", ".tsv"):
+                st = path.stat()
+                found[path] = (st.st_size, st.st_mtime_ns)
+        return found
+
+    def _record_products(self, name: str, before: Dict[Path, tuple]) -> None:
+        for path, stamp in self._tables().items():
+            if before.get(path) != stamp:
+                self.produced[path] = name
+
     def coana(self, name: str, args: Sequence[str], *, timeout: int = 1800,
               expect: Sequence[int] = (0,)) -> dict:
         """Run ``coana <args>`` and record the command line and its output.
@@ -131,6 +150,7 @@ class Runner:
         such as ``converged`` reports "not converged" with status 1 on purpose.
         """
         argv = [self.python, "-m", "oligomer_analysis", *[str(a) for a in args]]
+        before = self._tables()
         start = time.time()
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
                               cwd=str(self.work), env=self.env())
@@ -143,6 +163,7 @@ class Runner:
                   "stderr": self.shown(proc.stderr.replace("\r\n", "\n").rstrip()),
                   "seconds": round(seconds, 1)}
         self.records[name] = record
+        self._record_products(name, before)
         print(f"  {name}: {seconds:.1f} s", flush=True)
         return record
 
@@ -150,6 +171,7 @@ class Runner:
         """Run a Python snippet and record the snippet with its output."""
         script = self.work / f"_snippet_{name}.py"
         script.write_text(textwrap.dedent(code).strip() + "\n", encoding="utf-8")
+        before = self._tables()
         proc = subprocess.run([self.python, str(script)], capture_output=True, text=True, timeout=timeout,
                               cwd=str(self.work), env=self.env())
         if proc.returncode != 0:
@@ -159,6 +181,7 @@ class Runner:
                   "stderr": self.shown(proc.stderr.replace("\r\n", "\n").rstrip()),
                   "seconds": 0.0}
         self.records[name] = record
+        self._record_products(name, before)
         print(f"  {name}: python ok", flush=True)
         return record
 
@@ -477,24 +500,24 @@ def columns_reference(run: Runner) -> str:
 
     from oligomer_analysis import column_docs
 
-    paths = sorted((p for p in run.out.rglob("*.csv") if p.is_file()),
+    # Only the tables this build's own commands wrote, recorded step by step as
+    # they ran: a --keep build can hold a table from an earlier recipe, and a
+    # timestamp is not evidence of who wrote a file.
+    paths = sorted((p for p in run.produced if p.suffix.lower() == ".csv" and p.is_file()),
                    key=lambda p: (p.parent != run.out, str(p.relative_to(run.out))))
-    # A --keep build can hold a table from an earlier recipe. Only the files
-    # this build wrote are described, or the reference documents a table the
-    # commands shown no longer produce.
-    paths = [p for p in paths if p.stat().st_mtime >= run.started]
     if not paths:
         return "The example wrote no tables, so this reference is empty."
     species = _species_of_run(run)
     lines = [f"Every one of the {len(paths)} tables the manual's example wrote is below, with its columns read "
              "from the file itself: a column that is not listed here is not written by this version of the "
-             "command that produced that table. A command run with other options can write other columns, and "
-             "`coana columns` describes any of them.", ""]
+             "command that produced that table. A command run with other options can write other columns; "
+             "`oligomer_analysis.column_docs.describe(\"<column>\")` describes any of them.", ""]
     if species:
         lines[0] += f" The example's species are {', '.join('`' + s + '`' for s in species)}."
     for path in paths:
         df = pd.read_csv(path)
         name = str(path.relative_to(run.out)).replace("\\", "/")
+        table = column_docs.table_of_file(name)
         lines.append(f"### `{name}`")
         lines.append("")
         lines.append(f"{len(df)} rows, {len(df.columns)} columns.")
@@ -502,7 +525,7 @@ def columns_reference(run: Runner) -> str:
         lines.append("| Column | Meaning |")
         lines.append("|---|---|")
         for col in df.columns:
-            lines.append(f"| `{col}` | {column_docs.describe(col, species=species)} |")
+            lines.append(f"| `{col}` | {column_docs.describe(col, species=species, table=table)} |")
         lines.append("")
     return "\n".join(lines)
 
@@ -578,8 +601,68 @@ def render_file(run: Runner, spec: str) -> str:
     lines = text.splitlines()
     if head and len(lines) > head:
         lines = lines[:head] + [f"... ({len(lines) - head} more lines)"]
+    if path.suffix == ".csv" and max((len(ln) for ln in lines), default=0) > _LINE_BUDGET:
+        return _csv_as_table(path, run.shown(path), head)
     language = "csv" if path.suffix == ".csv" else "text"
     return "\n".join([f"`{run.shown(path)}`", "", f"```{language}", *lines, "```"])
+
+
+#: How many characters of one line fit between the margins of the manual at its
+#: monospaced size. A CSV wider than this is shown as a table instead.
+_LINE_BUDGET = 86
+
+
+def _short(value: str, width: int = 12) -> str:
+    """A cell that fits: long decimals are rounded, long words are cut."""
+    text = str(value).strip()
+    try:
+        number = float(text)
+    except ValueError:
+        return text if len(text) <= width else text[: width - 1] + "\u2026"
+    if text.lstrip("-").isdigit():
+        return text
+    return f"{number:.4g}"
+
+
+def _csv_as_table(path: Path, shown: str, head: int) -> str:
+    """A CSV too wide to print as text, as a table of the columns that fit.
+
+    A code block of a 30-column survival table was typeset straight off the
+    right-hand edge of the paper, taking its uncertainty and route columns with
+    it. Every column is still described in the column reference; here the
+    reader needs to see the shape of the file.
+    """
+    import csv as _csv
+
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        rows = list(_csv.reader(fh))
+    if not rows:
+        return f"`{shown}`\n\n```text\n(empty file)\n```"
+    header, body = rows[0], rows[1:]
+    wanted = body[: head or 4]
+    cells = [[_short(c) for c in row] for row in wanted]
+    widths = [max(len(header[i]), *(len(r[i]) for r in cells)) if cells else len(header[i])
+              for i in range(len(header))]
+    keep, used = 0, 0
+    for i, w in enumerate(widths):
+        if used + w + 3 > _LINE_BUDGET and keep:
+            break
+        used += w + 3
+        keep = i + 1
+    kept = header[:keep]
+    out = ["| " + " | ".join(kept) + " |", "|" + "|".join(["---"] * len(kept)) + "|"]
+    for row in cells:
+        out.append("| " + " | ".join(row[:keep]) + " |")
+    note = [f"`{shown}`: {len(body)} rows, {len(header)} columns"]
+    if keep < len(header):
+        rest = ", ".join(f"`{c}`" for c in header[keep:])
+        note.append(f", of which the first {keep} are shown. The others are {rest}; "
+                    "every one of them is described in the column reference.")
+    else:
+        note.append(".")
+    if len(body) > len(wanted):
+        note.append(f" The first {len(wanted)} of its rows:")
+    return "".join(note) + "\n\n" + "\n".join(out)
 
 
 def render_figure(run: Runner, spec: str) -> str:
@@ -635,8 +718,64 @@ def build_pdf(markdown: Path, work: Path, out_pdf: Path, metadata: Path) -> None
         raise RuntimeError(f"pandoc failed:\n{proc.stdout}\n{proc.stderr}")
 
 
+def check_page_bounds(pdf: Path, *, margin_pt: float = 12.0, tolerated: int = 40) -> None:
+    """Fail when a page carries ink inside its outer margin.
+
+    A wide CSV in a code block is not wrapped by plain LaTeX verbatim, so its
+    right-hand columns were printed beyond the paper and could not be read. The
+    figure audit cannot see this: it happens during typesetting, not drawing.
+    The pages are rendered and their margins counted, which needs no library
+    beyond the one that reads the images.
+    """
+    tool = shutil.which("pdftoppm")
+    if tool is None:
+        print("  page bounds: not checked (no pdftoppm on PATH)", flush=True)
+        return
+    try:
+        import numpy as np
+        from PIL import Image
+    except ImportError:
+        print("  page bounds: not checked (Pillow is not installed)", flush=True)
+        return
+
+    shots = pdf.parent / "_pagescan"
+    if shots.exists():
+        shutil.rmtree(shots)
+    shots.mkdir()
+    dpi = 72
+    proc = subprocess.run([tool, "-r", str(dpi), "-gray", "-png", str(pdf), str(shots / "p")],
+                          capture_output=True, text=True)
+    pages = sorted(shots.glob("p*.png"))
+    if proc.returncode != 0 or not pages:
+        shutil.rmtree(shots, ignore_errors=True)
+        print(f"  page bounds: not checked (pdftoppm exited {proc.returncode})", flush=True)
+        return
+    edge = max(int(round(margin_pt * dpi / 72.0)), 1)
+    over = []
+    for number, page in enumerate(pages, start=1):
+        grey = np.asarray(Image.open(page).convert("L"))
+        # Ink is dark; a margin band of a clean page is white but for the
+        # occasional antialiased pixel, hence the small tolerance.
+        for side, band in (("right", grey[:, -edge:]), ("left", grey[:, :edge])):
+            dark = int((band < 200).sum())
+            if dark > tolerated:
+                over.append(f"page {number} ({side}, {dark} dark pixels)")
+    shutil.rmtree(shots, ignore_errors=True)
+    if over:
+        raise RuntimeError("something is typeset into the page margin: " + ", ".join(over[:8])
+                           + (" and more" if len(over) > 8 else ""))
+    print(f"  page bounds: {len(pages)} pages, nothing in the outer {margin_pt:g} pt", flush=True)
+
+
 #: Written into the build folder, so a later run knows it may delete it.
 MARKER = ".coana-manual-build"
+
+#: Everything this script creates in the build folder. A folder holding anything
+#: else is not emptied, whatever marker it carries.
+BUILD_CONTENTS = frozenset({
+    "out", "data", "figures", "manual.md", "CoAna_manual.pdf", "manual.tex",
+    "gallery.json", "real_run.json", "manual.docx", "runs.json", "CoAna_manual.bbox.html",
+})
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -657,12 +796,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # message's own advice ("pass --keep") claimed the folder and let the next
     # build delete it whole.
     marker = work / MARKER
-    if work.exists() and any(work.iterdir()) and not marker.exists():
-        raise SystemExit(
-            f"--work {work} is not empty and is not a build folder of this manual "
-            f"(no {MARKER} in it). Point --work at a new or empty folder, or delete "
-            f"that one yourself; neither --keep nor anything else will write into it."
-        )
+    if work.exists() and any(work.iterdir()):
+        # The marker alone is not evidence: a build before this check wrote the
+        # same marker into whatever folder it was pointed at, so a user who
+        # followed its advice would have that folder deleted by this version.
+        # What the build itself creates is a known list, and anything else in
+        # the folder means it is not ours to empty.
+        unexpected = sorted(p.name for p in work.iterdir()
+                            if p.name != MARKER and p.name not in BUILD_CONTENTS
+                            and not p.name.startswith("_snippet_"))
+        if not marker.exists() or unexpected:
+            held = (f" It holds {', '.join(unexpected[:6])}"
+                    f"{' and more' if len(unexpected) > 6 else ''}." if unexpected else "")
+            raise SystemExit(
+                f"--work {work} is not empty and is not a build folder of this manual.{held} "
+                f"Point --work at a new or empty folder, or delete that one yourself; "
+                f"neither --keep nor anything else will write into it."
+            )
     if work.exists() and not args.keep:
         shutil.rmtree(work)
     work.mkdir(parents=True, exist_ok=True)
@@ -695,6 +845,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("rendering the PDF...", flush=True)
         out_pdf = work / "CoAna_manual.pdf"
         build_pdf(markdown, work, out_pdf, HERE / "metadata.yaml")
+        check_page_bounds(out_pdf)
         print("wrote", out_pdf)
     print("wrote", markdown)
     return 0

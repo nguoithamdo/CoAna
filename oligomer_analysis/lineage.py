@@ -1072,6 +1072,30 @@ def representative_pathways_for_lineages(result: LineageTrackingResult) -> List[
 # Directed fates (3.5.0)
 # ---------------------------------------------------------------------------
 
+def ancestry_edges(result: LineageTrackingResult) -> List[Tuple[str, str, Optional["LineageEvent"]]]:
+    """The parent -> child links the tracker recorded, with the event that made each.
+
+    Every drawing of the lineage graph used to take the product of an event's
+    parents and children. In a split-merge, where two oligomers exchange chains,
+    that invents links: an event with parents (seg0, seg1) and children
+    (seg2, seg3) was drawn with four connectors even when seg1 gave nothing to
+    seg2 and shares no chain with it. A reader of the figure, and anything
+    reading the exported graph, could then find a route to an assembly a root
+    never contributed to. The segments themselves hold only the real links.
+    """
+    event_of_child: Dict[str, "LineageEvent"] = {}
+    for ev in result.events:
+        for child in ev.child_segment_ids:
+            event_of_child.setdefault(child, ev)
+    known = {seg.segment_id for seg in result.segments}
+    out: List[Tuple[str, str, Optional["LineageEvent"]]] = []
+    for seg in result.segments:
+        for parent in seg.parent_ids:
+            if parent in known:
+                out.append((parent, seg.segment_id, event_of_child.get(seg.segment_id)))
+    return out
+
+
 def directed_fates(result: LineageTrackingResult) -> "pd.DataFrame":
     """Fate of every root, following time forward only.
 

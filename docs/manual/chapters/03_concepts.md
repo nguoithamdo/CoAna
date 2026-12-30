@@ -57,9 +57,11 @@ The score is not the whole rule. With the target defined, a lineage is
 - **off-pathway** when the score never exceeds `off_path_contribution_threshold` (0.30 by default) **and** the lineage is also short-lived (shorter than `min_duration`), trapped (trap score 0.50 or more) or not growing (growth score 0.05 or less). A low score on its own is not enough,
 - **uncertain** otherwise: between the thresholds, or low-scoring without any of those three signs, or when the run ended before the question could be settled.
 
-Two lineages with the same contribution can therefore end up with different fates. A three-frame lineage held at size 2 is off-pathway, while one that grows 2, 2, 3 is uncertain, because the second is growing.
+Two lineages with the same contribution can therefore end up with different fates, and the settings decide which. Take a run of eight frames with `--min-size 6 --min-duration 2`, holding three oligomers that never meet: a dimer that sits unchanged, a cluster that grows from two chains to four, and one that grows to six. Both of the first two contribute nothing to the target (score 0), but only the dimer is also not growing, so it alone is off-pathway; the growing four-mer is uncertain, and the six-mer is a target itself and therefore on-pathway.
 
-This is the fate of the **lineage**. A root's fate in `--target-roots` is a different question, asked forward from that root alone, and the two can disagree: both lineages above have uncertain roots.
+Change one setting and the fates change with it. At the default `--min-size 10` none of the three is a target, and the question the fates answer no longer exists in the run.
+
+This is the fate of the **lineage**. A root's fate is a different question, asked forward from that root alone, and the two can disagree: in the example all three roots are born in the first frame and two of them come out uncertain, including the dimer whose lineage is off-pathway. `coana lineage --directed-out roots.csv` writes that table for every root. The survival analysis asks something narrower still: `coana survival --target-roots` needs a `--target` size and leaves out the roots already present in the first frame unless you pass `--include-left-censored`, so on this example it has nothing to measure.
 
 The thresholds are deliberately separated by a gap. An analysis in which most lineages come out *uncertain* is telling you that the run is too short, or the target too demanding, for the question being asked.
 

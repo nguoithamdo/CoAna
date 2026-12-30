@@ -351,7 +351,7 @@ def write_lineage_gexf(
     ``min_duration`` drops short-lived lineages before export; a raw graph from a
     dense box has thousands of two-frame nodes and no layout makes that readable.
     """
-    from .lineage import filter_lineages
+    from .lineage import ancestry_edges, filter_lineages
 
     if min_duration > 1:
         result = filter_lineages(result, min_duration=min_duration)
@@ -377,24 +377,20 @@ def write_lineage_gexf(
                 attrs[f"peak_{name}"] = int(peak[k]) if peak is not None else 0
         nodes.append((seg.segment_id, f"{seg.segment_id} ({seg.max_size})", attrs))
 
-    known = {seg.segment_id for seg in result.segments}
     edges: List[Tuple[str, str, float, Dict[str, object]]] = []
-    for ev in result.events:
-        for parent in ev.parent_segment_ids:
-            for child in ev.child_segment_ids:
-                if parent in known and child in known:
-                    edges.append(
-                        (
-                            parent,
-                            child,
-                            1.0,
-                            {
-                                "event_type": ev.event_type,
-                                "event_id": ev.event_id,
-                                "frame": int(ev.next_frame),
-                            },
-                        )
-                    )
+    for parent, child, ev in ancestry_edges(result):
+        edges.append(
+            (
+                parent,
+                child,
+                1.0,
+                {
+                    "event_type": ev.event_type if ev is not None else "unknown",
+                    "event_id": ev.event_id if ev is not None else "",
+                    "frame": int(ev.next_frame) if ev is not None else -1,
+                },
+            )
+        )
 
     doc = _gexf_document(
         nodes,

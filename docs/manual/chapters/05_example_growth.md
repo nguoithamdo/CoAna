@@ -78,7 +78,7 @@ Per-size rates say the same thing in another way: at each size, how often an oli
 
 {{run: export}}
 
-Two GEXF files are written, readable by Gephi and Cytoscape: the lineage provenance graph (one node per segment, edges for events) and the coarse state-transition network between oligomer sizes. The transition CSV gives the same matrix as conditional probabilities: each row with outgoing observations sums to one, and a row with none stays zero rather than being filled in.
+Two GEXF files are written, readable by Gephi and Cytoscape: the lineage provenance graph (one node per segment, edges for events) and the coarse state-transition network between oligomer sizes. The transition CSV is an edge list, one row per ordered pair of sizes (`source`, `target`, `count`, `probability`, `self_transition`), not a matrix: the probabilities of all the rows that share a `source` sum to one, while a single row is one conditional probability. A size with no outgoing observation contributes rows of zero rather than being filled in, and `--min-count` drops rows below a count, after which the shares of a source no longer sum to one.
 
 ## The deliverables
 
