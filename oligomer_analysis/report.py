@@ -348,7 +348,7 @@ def _number(value) -> str:
 def _regenerate_command(cache_path, out_html, inter_thresh: int, tc, calibration, *,
                         include_lineage: bool = True, max_table_rows: Optional[int] = None,
                         title: Optional[str] = None, subtitle: Optional[str] = None,
-                        author: Optional[str] = None) -> str:
+                        author: Optional[str] = None, lineage_kwargs: Optional[dict] = None) -> str:
     """The command that reproduces this report, with every setting it used.
 
     Every option it prints exists in ``coana report``; leaving one out is what
@@ -385,18 +385,30 @@ def _regenerate_command(cache_path, out_html, inter_thresh: int, tc, calibration
         parts.remove(cache_word)
         parts.append("-- " + cache_word)
     command = " ".join(parts)
-    threshold = getattr(tc, "on_path_contribution_threshold", None)
-    if threshold is not None and float(threshold) != float(tc.min_contribution):
-        # No option of coana report sets this separately, so the command would
-        # silently reproduce different fates. Say so rather than print a
-        # command that does not reproduce the report.
+    # Settings that decide the fates and that no option of coana report can
+    # set. Printing the command without them advertises a command that
+    # reproduces different results, so each one is named instead.
+    unreachable = []
+    on_path = getattr(tc, "on_path_contribution_threshold", None)
+    if on_path is not None and float(on_path) != float(tc.min_contribution):
+        unreachable.append(f"on_path_contribution_threshold={_number(on_path)} (separate from "
+                           f"--min-contribution {_number(tc.min_contribution)})")
+    off_path = getattr(tc, "off_path_contribution_threshold", None)
+    default_off = type(tc)().off_path_contribution_threshold if hasattr(tc, "__class__") else 0.30
+    if off_path is not None and float(off_path) != float(default_off):
+        unreachable.append(f"off_path_contribution_threshold={_number(off_path)}")
+    if lineage_kwargs:
+        # repr() outside the conversion: in an f-string `!r` applies to the
+        # whole conditional, so a float came out quoted like a string.
+        unreachable.append("lineage_kwargs=" + ", ".join(
+            "{}={}".format(k, _number(v) if isinstance(v, (int, float)) and not isinstance(v, bool)
+                           else repr(v))
+            for k, v in sorted(lineage_kwargs.items())))
+    if unreachable:
         command += (
-            f"\n# This report used an on-pathway contribution threshold of "
-            f"{_number(threshold)}, separate from --min-contribution "
-            f"{_number(tc.min_contribution)}. No command-line option sets the two "
-            f"apart, so this command reproduces the report only through the Python "
-            f"API, with TargetStateConfig(on_path_contribution_threshold="
-            f"{_number(threshold)})."
+            "\n# This report also used " + "; ".join(unreachable) + ". No command-line option of "
+            "coana report sets these, so the command above reproduces it only through the Python "
+            "API, with generate_html_report(target_config=TargetStateConfig(...))."
         )
     return command
 
@@ -1237,7 +1249,7 @@ does not mean off-pathway.</p>
         "this report.</p>"
         f"<pre class='code'>{html.escape(json.dumps(repro_cfg, indent=2))}</pre>"
         "<p>Regenerate this report from the cache at any time:</p>"
-        f"<pre class='code'>{html.escape(_regenerate_command(cache_path, out_html, inter_thresh, tc, calibration, include_lineage=include_lineage, max_table_rows=max_table_rows, title=title, subtitle=subtitle, author=author))}</pre>"
+        f"<pre class='code'>{html.escape(_regenerate_command(cache_path, out_html, inter_thresh, tc, calibration, include_lineage=include_lineage, max_table_rows=max_table_rows, title=title, subtitle=subtitle, author=author, lineage_kwargs=lineage_kwargs))}</pre>"
     )
     add_section("repro", "Reproducibility", repro_html)
 

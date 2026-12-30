@@ -84,10 +84,22 @@ def _global_step(result) -> int:
 
 
 def _analysed_frames(result) -> np.ndarray:
-    """Every frame any segment was seen in, in order."""
+    """Every frame the analysis looked at, in order.
+
+    The segments alone are not all of them: a frame in which nothing survived
+    is analysed too, and the events record it. Without those, a segment that
+    dissolved was either drawn across the empty frames that followed it, up to
+    whatever appeared next, or stopped short of the frame its own death was
+    recorded in.
+    """
     seen = set()
     for seg in getattr(result, "segments", []):
         seen.update(int(f) for f in seg.frames)
+    for ev in getattr(result, "events", []):
+        for attr in ("prev_frame", "next_frame"):
+            value = getattr(ev, attr, None)
+            if value is not None:
+                seen.add(int(value))
     return np.array(sorted(seen), dtype=np.int64)
 
 
@@ -331,11 +343,14 @@ def plot_lineage_graph(
                 continue
             xs, _ = time_axis([seg.start_frame, _segment_end(seg, step, analysed)], cal)
             # A segment seen in one frame, that frame the last of the run, has
-            # no width to draw: a round cap leaves a dot at its one observation
-            # rather than nothing at all.
-            cap = 'round' if xs[0] == xs[1] else 'butt'
+            # no width to draw. A zero-length line renders nothing at all in
+            # Agg, cap or no cap, so it is marked instead and the oligomer does
+            # not vanish from the figure.
+            flat = xs[0] == xs[1]
             ax.plot(xs, [ypos[seg.segment_id]] * 2, color=CLASS_COLORS.get(seg_class[k], PALETTE['grey']),
-                    linewidth=float(widths[k]), solid_capstyle=cap, zorder=2)
+                    linewidth=float(widths[k]), solid_capstyle='butt', zorder=2,
+                    marker='o' if flat else None,
+                    markersize=max(float(widths[k]), 1.5) if flat else 0.0)
         texts = []
         for k in sorted(labelled):
             seg = result.segments[k]

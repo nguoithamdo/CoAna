@@ -37,7 +37,7 @@ An **event** is what happened at that moment, classified by how many oligomers w
 | `split_merge` | several became several, with chains exchanged both ways |
 | `rearrangement` | the pieces are connected, but too little of the chains carried over to call it a clean split or merge |
 
-The last two deserve their names. In a dense system, chains are exchanged between neighbouring assemblies in the same frame, which is neither a split nor a merge; forcing such a step into a linear story would invent a history that did not happen. The `--union-cover-min` option sets how much of the chains must carry over before a step is called a split or a merge rather than a rearrangement.
+The last two deserve their names. In a dense system, chains are exchanged between neighbouring assemblies in the same frame, which is neither a split nor a merge; forcing such a step into a linear story would invent a history that did not happen. How much of the chains must carry over before a step is called a split or a merge rather than a rearrangement is set by `--union-cover-min` on `coana timeline`, and by `union_cover_min=` of `build_lineages_from_cache` everywhere else.
 
 ## Lineage
 

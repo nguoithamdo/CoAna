@@ -143,29 +143,23 @@ class Runner:
             if path.is_file() and path.suffix.lower() in (".csv", ".tsv"):
                 st = path.stat()
                 digest = hashlib.md5(path.read_bytes()).hexdigest() if st.st_size < (64 << 20) else ""
-                found[path] = (st.st_size, digest)
+                found[path] = (st.st_size, st.st_mtime_ns, digest)
         return found
 
-    def _record_products(self, name: str, before: Dict[Path, tuple], started_ns: int) -> None:
+    def _record_products(self, name: str, before: Dict[Path, tuple]) -> None:
         """Attribute to ``name`` every table it wrote, however it wrote it.
 
-        Three signals, because no one of them holds in every case. The file is
-        new, or its contents changed, or it was written after the step began.
-        Contents alone miss a --keep rebuild, where the commands are
+        The stamp holds the size, the modification time and a digest of the
+        contents, and all three come from the filesystem, before and after the
+        step. Contents alone miss a --keep rebuild, where the commands are
         deterministic and write the same bytes again, and the column reference
-        then came out empty; timestamps alone miss a rewrite inside one tick of
-        a coarse clock. A table keeps the first step that wrote it.
+        then came out empty; comparing the file's time against the clock this
+        process reads instead compares two clocks of different resolution, and
+        dropped a table whenever the write landed inside one tick of the
+        coarser one. A table keeps the first step that wrote it.
         """
         for path, stamp in self._tables().items():
-            if path in self.produced:
-                continue
-            written = before.get(path) != stamp
-            if not written:
-                try:
-                    written = path.stat().st_mtime_ns >= started_ns
-                except OSError:
-                    written = False
-            if written:
+            if path not in self.produced and before.get(path) != stamp:
                 self.produced[path] = name
 
     def coana(self, name: str, args: Sequence[str], *, timeout: int = 1800,
@@ -176,7 +170,7 @@ class Runner:
         such as ``converged`` reports "not converged" with status 1 on purpose.
         """
         argv = [self.python, "-m", "oligomer_analysis", *[str(a) for a in args]]
-        started_ns, before = time.time_ns(), self._tables()
+        before = self._tables()
         start = time.time()
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
                               cwd=str(self.work), env=self.env())
@@ -189,7 +183,7 @@ class Runner:
                   "stderr": self.shown(proc.stderr.replace("\r\n", "\n").rstrip()),
                   "seconds": round(seconds, 1)}
         self.records[name] = record
-        self._record_products(name, before, started_ns)
+        self._record_products(name, before)
         print(f"  {name}: {seconds:.1f} s", flush=True)
         return record
 
@@ -197,7 +191,7 @@ class Runner:
         """Run a Python snippet and record the snippet with its output."""
         script = self.work / f"_snippet_{name}.py"
         script.write_text(textwrap.dedent(code).strip() + "\n", encoding="utf-8")
-        started_ns, before = time.time_ns(), self._tables()
+        before = self._tables()
         proc = subprocess.run([self.python, str(script)], capture_output=True, text=True, timeout=timeout,
                               cwd=str(self.work), env=self.env())
         if proc.returncode != 0:
@@ -207,7 +201,7 @@ class Runner:
                   "stderr": self.shown(proc.stderr.replace("\r\n", "\n").rstrip()),
                   "seconds": 0.0}
         self.records[name] = record
-        self._record_products(name, before, started_ns)
+        self._record_products(name, before)
         print(f"  {name}: python ok", flush=True)
         return record
 

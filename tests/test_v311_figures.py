@@ -11,6 +11,7 @@ only on an exception.
 """
 from __future__ import annotations
 
+import inspect
 import sys
 import warnings
 from pathlib import Path
@@ -1983,7 +1984,7 @@ def test_the_regeneration_command_survives_the_strings_a_title_can_hold():
     split = TargetStateConfig(min_size=10, min_duration=2, min_contribution=0.7,
                               on_path_contribution_threshold=0.5)
     text = report._regenerate_command("c.npz", "o.html", 1, split, cal)
-    assert "0.5" in text and "on-pathway contribution threshold" in text
+    assert "on_path_contribution_threshold=0.5" in text, text
 
 
 def test_a_gap_nobody_analysed_is_not_a_lifetime():
@@ -2074,21 +2075,8 @@ def test_a_rewritten_table_is_still_recorded(tmp_path):
     # Same length, same timestamp: only the contents give it away.
     table.write_text("a,b\n3,4\n", encoding="utf-8")
     _os.utime(table, ns=(stamp, stamp))
-    run._record_products("second run", before, stamp + 1)
+    run._record_products("second run", before)
     assert run.produced.get(table) == "second run", "a rewritten table vanished from the reference"
-
-
-def test_the_gallery_keeps_its_captions_and_may_skip_a_figure(tmp_path):
-    """Drawing twice must not carry the first run's captions into the second."""
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs" / "manual" / "scripts"))
-    import make_gallery
-
-    first = dict(make_gallery.CAPTIONS)
-    assert "real run" not in " ".join(first.values()).lower() or True
-    # The module-level table is never mutated by a draw.
-    snapshot = dict(make_gallery.CAPTIONS)
-    make_gallery._save  # the helper that takes a per-call copy exists
-    assert dict(make_gallery.CAPTIONS) == snapshot
 
 
 def test_the_msd_axis_follows_the_cache_not_the_record():
@@ -2221,7 +2209,7 @@ def test_the_regeneration_command_keeps_every_backslash(tmp_path):
 
 def test_a_keep_rebuild_still_records_its_tables(tmp_path):
     """Deterministic commands write the same bytes again, and still wrote them."""
-    import time as _time
+    import os as _os
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs" / "manual"))
     import build as manual_build
@@ -2231,11 +2219,160 @@ def test_a_keep_rebuild_still_records_its_tables(tmp_path):
     run.produced = {}
     table = tmp_path / "t.csv"
     table.write_text("a,b\n1,2\n", encoding="utf-8")
-    # The second build sees the file already there and writes it identically.
-    started = _time.time_ns()
+    # A file left by an earlier build, which this one writes again, identically.
+    old_time = table.stat().st_mtime_ns - 60_000_000_000
+    _os.utime(table, ns=(old_time, old_time))
     before = run._tables()
     table.write_text("a,b\n1,2\n", encoding="utf-8")
-    run._record_products("the rebuild", before, started)
+    run._record_products("the rebuild", before)
     assert run.produced.get(table) == "the rebuild", \
         "a --keep rebuild lost the table from the column reference"
+    # And the stamp must not be read from a clock this process keeps.
+    import inspect
+
+    source = inspect.getsource(manual_build.Runner._record_products)
+    assert "time_ns" not in source, "two clocks of different resolution are being compared"
+
+
+# --------------------------------------------------------------------------- #
+# A tenth review, on the ninth's fixes
+# --------------------------------------------------------------------------- #
+
+def test_a_segment_seen_once_at_the_end_is_still_drawn():
+    """A zero-length line renders nothing, so such a segment needs a mark."""
+    import matplotlib.pyplot as _plt
+
+    import oligomer_analysis as oa
+    from oligomer_analysis import lineage_plots
+    from synthetic import cache_from_cmaps
+
+    def cmap(groups, nseg=4):
+        m = np.zeros((nseg, nseg), dtype=np.int32)
+        for group in groups:
+            group = sorted(group)
+            for i, a in enumerate(group):
+                for b in group[i + 1:]:
+                    m[a, b] = m[b, a] = 5
+        return m
+
+    cache = cache_from_cmaps([cmap([]), cmap([{0, 1}])])
+    cache.frames = np.array([0, 11], dtype=np.int32)
+    result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+    drawn = {
+        "lineage graph": lineage_plots.plot_lineage_graph(
+            result, layout="time", show_labels=False, show_legend=False)[0],
+        "fate figure": lineage_plots.plot_lineage_fate(result, show_legend=False)[0],
+    }
+    for what, figure in drawn.items():
+        # Everything but the segments themselves is turned off, so the pixels
+        # counted are the oligomer's own.
+        figure.axes[0].axis("off")
+        figure.canvas.draw()
+        rgba = np.asarray(figure.canvas.buffer_rgba())
+        ink = int(np.sum(np.any(rgba[:, :, :3] < 250, axis=2)))
+        assert ink > 0, f"{what}: an oligomer born in the last frame is invisible"
+        _plt.close(figure)
+
+
+def test_an_empty_frame_is_a_frame_the_analysis_looked_at():
+    """A segment that dissolved is drawn to its death, and no further."""
+    import oligomer_analysis as oa
+    from oligomer_analysis import lineage_plots
+    from synthetic import cache_from_cmaps
+
+    def cmap(groups, nseg=4):
+        m = np.zeros((nseg, nseg), dtype=np.int32)
+        for group in groups:
+            group = sorted(group)
+            for i, a in enumerate(group):
+                for b in group[i + 1:]:
+                    m[a, b] = m[b, a] = 5
+        return m
+
+    # One dimer for five frames, then nothing for fifteen.
+    cache = cache_from_cmaps([cmap([{0, 1}])] * 5 + [cmap([])] * 15)
+    cache.frames = np.arange(20, dtype=np.int32)
+    result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+    analysed = lineage_plots._analysed_frames(result)
+    end = lineage_plots._segment_end(result.segments[0], lineage_plots._global_step(result), analysed)
+    assert end == 5.0, f"the segment stopped short of the frame it died in: {end}"
+
+    # A dimer in frame 0, gone, and another pair much later.
+    cache = cache_from_cmaps([cmap([{0, 1}])] + [cmap([])] * 9 + [cmap([{2, 3}]), cmap([{2, 3}])])
+    cache.frames = np.array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20], dtype=np.int32)
+    result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+    analysed = lineage_plots._analysed_frames(result)
+    step = lineage_plots._global_step(result)
+    first = next(s for s in result.segments if list(s.frames) == [0])
+    assert lineage_plots._segment_end(first, step, analysed) == 1.0, \
+        "a dissolved segment was drawn across the frames it was absent from"
+
+
+def test_one_observation_is_not_a_span():
+    """A record seen once before a gap has no duration to draw."""
+    import matplotlib.pyplot as _plt
+
+    from oligomer_analysis.monitor import _closing_step
+    from synthetic import cache_from_cmaps
+
+    assert _closing_step(np.array([0, 1, 100]), np.array([1])) == (0, False)
+
+    class _Pathway:
+        start_idx, duration, label = 1, 1, "p"
+        sets = [frozenset({0, 1})]
+
+    empty = np.zeros((4, 4), dtype=np.int32)
+    pair = empty.copy()
+    pair[0, 1] = pair[1, 0] = 5
+    cache = cache_from_cmaps([empty, pair, empty])
+    cache.frames = np.array([0, 1, 100], dtype=np.int32)
+    fig, ax = _plt.subplots()
+    monitor._draw_panel(fig, ax, 1, cache=cache, pathway=_Pathway(), frames=np.array([1]),
+                        sizes=np.array([2]), inter_thresh=1,
+                        calibration={"time_per_frame": 0.5, "time_unit": "ns"})
+    assert [t.get_text() for t in ax.texts] == ["seen in one frame"]
+    for line in ax.lines:
+        xs = [float(v) for v in line.get_xdata()]
+        assert max(xs) <= 0.5 + 1e-9, f"drawn into the unanalysed gap: {xs}"
+    _plt.close(fig)
+
+
+def test_the_command_names_every_setting_no_option_can_set():
+    import oligomer_analysis as oa
+    from oligomer_analysis import report
+
+    plain = oa.TargetStateConfig(min_size=10, min_duration=2, min_contribution=0.7)
+    assert len(report._regenerate_command("c.npz", "o.html", 1, plain, {}).splitlines()) == 1
+
+    off = oa.TargetStateConfig(min_size=10, min_duration=2, min_contribution=0.7,
+                               off_path_contribution_threshold=0.55)
+    said = report._regenerate_command("c.npz", "o.html", 1, off, {})
+    assert "off_path_contribution_threshold=0.55" in said
+
+    with_kwargs = report._regenerate_command("c.npz", "o.html", 1, plain, {},
+                                             lineage_kwargs={"union_cover_min": 0.6})
+    assert "union_cover_min=0.6" in with_kwargs, with_kwargs
+
+
+def test_the_gallery_draws_each_run_with_its_own_captions(tmp_path):
+    """Two runs in one process must not share the first one's caption text."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs" / "manual" / "scripts"))
+    import make_gallery
+
+    import matplotlib.pyplot as _plt
+
+    snapshot = dict(make_gallery.CAPTIONS)
+    first, second = {}, {}
+    fig = _plt.figure(figsize=(3, 2))
+    make_gallery._save(fig, tmp_path / "a.png", 100, "alpha_whole_system", first, strict=False,
+                       captions={**snapshot, "alpha_whole_system": "the first run"})
+    fig = _plt.figure(figsize=(3, 2))
+    make_gallery._save(fig, tmp_path / "b.png", 100, "alpha_whole_system", second, strict=False,
+                       captions={**snapshot, "alpha_whole_system": "the second run"})
+    assert first["alpha_whole_system"]["caption"] == "the first run"
+    assert second["alpha_whole_system"]["caption"] == "the second run"
+    assert dict(make_gallery.CAPTIONS) == snapshot, "a draw rewrote the shared caption table"
+    # A run with nothing long enough to follow skips its dashboard and says so.
+    source = inspect.getsource(make_gallery.draw_all)
+    assert "alpha_dashboard: skipped" in source and "if real_finished:" in source
 

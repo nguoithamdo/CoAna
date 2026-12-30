@@ -852,9 +852,12 @@ def _closing_step(cache_frames, frames) -> tuple:
     step = _trajectory_step(cf if cf.size > 1 else record)
     if step is not None:
         return int(step), True
+    if record.size < 2:
+        # One observation on an irregular cache: the next analysed frame may be
+        # far away, and nothing says the record lasted into the gap.
+        return 0, False
     next_gap = int(np.min(later) - int(np.max(record)))
-    source = record if record.size > 1 else cf
-    gaps = np.diff(np.asarray(source, dtype=np.int64))
+    gaps = np.diff(np.asarray(record, dtype=np.int64))
     gaps = gaps[gaps > 0]
     if not gaps.size:
         # The record's own frames give no scale (one frame, or repeated), so
