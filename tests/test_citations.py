@@ -95,7 +95,9 @@ def test_every_python_file_has_an_spdx_header():
     missing = []
     for path in sorted(ROOT.glob("**/*.py")):
         rel = path.relative_to(ROOT).as_posix()
-        if rel.startswith((".", "build/", "dist/")) or "/." in rel:
+        # Generated trees carry no licence header: they are not shipped and are
+        # not in version control (docs/manual/_build is the manual's workspace).
+        if rel.startswith((".", "build/", "dist/")) or "/." in rel or "/_build/" in rel:
             continue
         head = path.read_text(encoding="utf-8").splitlines()[:3]
         if not any(line.startswith("# SPDX-License-Identifier: LGPL-2.1-or-later") for line in head):
