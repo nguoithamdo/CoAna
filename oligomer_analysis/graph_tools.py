@@ -111,6 +111,10 @@ def build_cluster_transition_matrix(
         Cluster list for each frame.
     min_size
         Minimum cluster size to include. Use ``min_size=2`` to exclude monomers.
+
+    A cluster's successor is the first next-frame cluster with the largest
+    positive overlap. Column 0 counts clusters with no such successor, for
+    example a dimer whose chains are absent from the next frame's list.
     """
     filtered_frames = [filter_clusters_by_size(frame, min_size=min_size) for frame in frames_clusters]
     max_size = max((len(clu) for frame in filtered_frames for clu in frame), default=0)

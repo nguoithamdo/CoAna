@@ -23,7 +23,7 @@ def cache_file_path(out_npz: Any) -> Path:
 
     NumPy appends ``.npz`` when the name does not already end with it.
     """
-    s = str(out_npz)
+    s = str(Path(out_npz))
     return Path(s if s.endswith(".npz") else s + ".npz")
 
 

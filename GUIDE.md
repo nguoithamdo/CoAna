@@ -1119,15 +1119,18 @@ coana export cache.npz --what both --composition-states --max-state-size 15 \
 ```
 
 Writes two GEXF 1.2 files (no library dependency): the lineage graph (one node
-per lineage, edges for split/merge events) and the coarse state-transition
-network whose states are cluster sizes, or size + composition with
-`--composition-states` (`"12(10aSyn+2Ab40)"`). `--max-state-size N` collapses
-everything at or above N into one absorbing state, which keeps the network
-readable when a run ends in one large aggregate. A `solution` pseudo-state
-absorbs dissolving clusters and emits appearing ones so the matrix
-row-normalises properly; unvisited states are left as zero rows, never uniform
-— an unvisited state has no measured dynamics. The transition matrix is also
-written as CSV.
+per segment, edges for the events that connect them) and the coarse
+state-transition network whose states are cluster sizes, or size + composition
+with `--composition-states` (`"12(10aSyn+2Ab40)"`). `--max-state-size N`
+collapses everything at or above N into one capped state, which keeps the
+network readable when a run ends in one large aggregate; it is not absorbing,
+since a cluster that drops below N leaves it. A `solution` pseudo-state
+receives a step from every cluster with no successor and sends one to every
+next-frame cluster that no predecessor chose, which includes births and the
+unselected fragments of splits. Rows with outgoing observations normalise to
+conditional transition probabilities; a state never left stays a zero row,
+never uniform, because it has no measured dynamics. The transition matrix is
+also written as CSV.
 
 Python: `state_labels_by_frame`, `transition_counts`, `transition_matrix`,
 `transition_dataframe`, `write_lineage_gexf`, `write_transition_gexf`.

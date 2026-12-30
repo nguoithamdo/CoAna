@@ -128,7 +128,8 @@ def transition_counts(
     the steps from ``solution`` are not a count of births; equal overlaps go to
     the first cluster in the cluster order. When ``include_solution=True``,
     every cluster of a frame before the last contributes exactly one outgoing
-    step, so each row sums to the number of times its state was left. Rows with outgoing observations can be
+    step, so a row sums to the outgoing observations of its state,
+    self-transitions included. Rows with outgoing observations can be
     normalised to conditional transition probabilities; rows without any stay
     zero.
 
@@ -427,11 +428,13 @@ def write_transition_gexf(
     weight and hide the actual pathway.
 
     The node attribute is ``n_departures``, not an occupancy: a row sum counts
-    the transitions out of a state, which is one fewer than the frames spent in
-    it and is zero for a state only ever entered last. For the two-frame path
-    ``A -> B`` the departures are ``A=1, B=0`` even though both states were
-    occupied once. Pass per-frame occupancies separately if true residence is
-    wanted.
+    the recorded outgoing steps of a state, self-transitions included. With
+    ``include_solution=True`` that is one per observation of the state in a
+    frame before the last and, for ``solution``, one per next-frame cluster no
+    predecessor chose; a state observed only in the last frame has none. For
+    the two-frame path ``A -> B`` the departures are ``A=1, B=0`` even though
+    both states were occupied once. Pass per-frame occupancies separately if
+    true residence is wanted.
     """
     probs = transition_matrix(counts)
     departures = np.asarray(counts, dtype=np.float64).sum(axis=1)

@@ -31,11 +31,15 @@ single frame number, or ``all``.
 
 from __future__ import annotations
 
+import contextlib
+
+from ._display import printable
+
 import argparse
 import json
 import os
 import sys
-from typing import List, Optional
+from typing import Any, Iterator, List, Optional
 
 __all__ = ["main"]
 
@@ -76,7 +80,7 @@ def _count_frames(traj: str, topology: Optional[str], verbose: bool) -> int:
             except ValueError:
                 pass
         if verbose:
-            print(f"counting frames (building index sidecar {sidecar}) ...", flush=True)
+            print(f"counting frames (building index sidecar {printable(sidecar)}) ...", flush=True)
         idx = PDBModelIndex.build(traj)
         idx.save(sidecar)
         return idx.n_models
@@ -209,7 +213,7 @@ def _cmd_index(args: argparse.Namespace) -> int:
 
     out = args.out or default_index_path(args.traj)
     idx = build_model_index(args.traj, out)
-    print(f"indexed {idx.n_models} models x {idx.n_atoms} atoms -> {out}")
+    print(f"indexed {idx.n_models} models x {idx.n_atoms} atoms -> {printable(out)}")
     return 0
 
 
@@ -220,7 +224,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
 
     cache = load_cache(args.cache)
     meta = cache.meta
-    print(f"cache: {args.cache}")
+    print(f"cache: {printable(args.cache)}")
     print(f"  frames : {len(cache.frames)} (frame {int(cache.frames.min())}..{int(cache.frames.max())})")
     print(f"  nseg   : {meta.get('nseg')} monomers, segment_mode={meta.get('segment_mode')}")
     print(f"  cmaps  : {cache.cmaps.shape} int32")
@@ -354,7 +358,7 @@ def _cmd_species(args) -> int:
 
     cache = load_cache(args.cache)
     smap = SpeciesMap.from_cache(cache, spec=args.species)
-    print(f"cache   : {args.cache}")
+    print(f"cache   : {printable(args.cache)}")
     print(f"species : {smap.describe()}  ({smap.n_species} species, {smap.nseg} segments)")
 
     size_species = args.size_species.split(",") if args.size_species else None
@@ -376,7 +380,7 @@ def _cmd_species(args) -> int:
 
     if args.out:
         df.to_csv(args.out, index=False)
-        print(f"\nwrote {args.out}  ({len(df)} frames, {len(df.columns)} columns)")
+        print(f"\nwrote {printable(args.out)}  ({len(df)} frames, {len(df.columns)} columns)")
     return 0
 
 
@@ -411,7 +415,7 @@ def _target_config(args):
 def _write_csv(df, path, what):
     if path:
         df.to_csv(path, index=False)
-        print(f"\nwrote {path}  ({len(df)} rows)")
+        print(f"\nwrote {printable(path)}  ({len(df)} rows)")
     return df
 
 
@@ -424,7 +428,7 @@ def _cmd_partition(args) -> int:
 
     cache = load_cache(args.cache)
     smap = _species_map(cache, args.species)
-    print(f"cache   : {args.cache}")
+    print(f"cache   : {printable(args.cache)}")
     print(f"species : {smap.describe()}")
 
     summary = partition_summary(
@@ -499,7 +503,7 @@ def _cmd_chemistry(args) -> int:
 
     cache = load_cache(args.cache)
     summary = contact_class_summary(cache, last_fraction=args.last_fraction)
-    print(f"cache : {args.cache}")
+    print(f"cache : {printable(args.cache)}")
     print(f"classes: {', '.join(cache.class_names)}")
     if cache.meta.get("contact_class_census"):
         print(f"residues: {describe_contact_classes(cache.meta['contact_class_census'])}")
@@ -553,7 +557,7 @@ def _cmd_hotspots(args) -> int:
     names = cache.species_names
     a = args.species_a or (names[0] if names else 0)
     b = args.species_b or (names[1] if len(names) > 1 else a)
-    print(f"cache : {args.cache}")
+    print(f"cache : {printable(args.cache)}")
     print(f"pair  : {a} - {b}")
 
     regions = None
@@ -589,7 +593,7 @@ def _cmd_converged(args) -> int:
     from .convergence import assess_convergence, convergence_dataframe
 
     cache = load_cache(args.cache)
-    print(f"cache : {args.cache}  ({len(cache.frames)} frames)")
+    print(f"cache : {printable(args.cache)}  ({len(cache.frames)} frames)")
     if args.all:
         df = convergence_dataframe(
             cache, inter_thresh=args.inter_thresh, min_size=args.min_size
@@ -639,7 +643,7 @@ def _cmd_lineage(args) -> int:
         target_config=_target_config(args),
         species_map=smap,
     )
-    print(f"cache   : {args.cache}")
+    print(f"cache   : {printable(args.cache)}")
     print(f"built   : {len(result.lineages)} lineages, {len(result.segments)} segments, "
           f"{len(result.events)} events")
     for msg in result.warnings:
@@ -943,7 +947,7 @@ def _cmd_mechanism(args) -> int:
             key=lambda name: int(counts[smap.index(name)]),
         )
     n_host = int(smap.counts()[smap.index(host)])
-    print(f"cache : {args.cache}")
+    print(f"cache : {printable(args.cache)}")
     print(f"guest : {guest} ({n_guest} chains)")
     print(f"host  : {host} ({n_host} chains{'' if args.host else ', most abundant other species'})")
     print(f"rule  : {args.mode} (commitment judged on "
@@ -1053,12 +1057,12 @@ def _cmd_compare(args) -> int:
                 print(f"  {keys}: varies in {row['mixed_columns']}")
         if args.out:
             grouped.to_csv(args.out, index=False)
-            print(f"\nwrote {args.out}  (grouped)")
+            print(f"\nwrote {printable(args.out)}  (grouped)")
             # The per-run rows are what a grouped mean is accountable to, so
             # they are kept beside it rather than discarded.
             runs_path = os.path.splitext(str(args.out))[0] + "_runs.csv"
             df.to_csv(runs_path, index=False)
-            print(f"wrote {runs_path}  ({len(df)} runs)")
+            print(f"wrote {printable(runs_path)}  ({len(df)} runs)")
             return 0
     _write_csv(df, args.out, "comparison")
     return 0
@@ -1116,7 +1120,7 @@ def _cmd_export(args) -> int:
         print(f"{len(names)} states, {int(counts.sum())} observed transitions")
 
     for path in written:
-        print(f"wrote {path}")
+        print(f"wrote {printable(path)}")
     return 0
 
 
@@ -1617,8 +1621,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="write GEXF graphs and the state-transition matrix",
         description="Export the lineage provenance graph and/or the coarse "
         "state-transition network as GEXF (Gephi, Cytoscape) plus a CSV edge "
-        "table. The row-normalised transition counts are the Markov matrix the "
-        "transition-network literature starts from.",
+        "table. Rows with outgoing observations normalise to the conditional "
+        "transition probabilities the transition-network literature starts "
+        "from; rows without any stay zero.",
     )
     p.add_argument("cache")
     p.add_argument("--what", default="both",
@@ -1648,29 +1653,66 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _never_fail_on_output() -> None:
+class _EscapingStream:
+    """Write what the wrapped stream cannot encode as backslash escapes."""
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        try:
+            return self._stream.write(text)
+        except UnicodeEncodeError:
+            return self._stream.write(text.encode("ascii", "backslashreplace").decode("ascii"))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
+@contextlib.contextmanager
+def _never_fail_on_output() -> Iterator[None]:
     """Print what the console cannot encode as escapes instead of stopping.
 
     On Windows a console or a redirected file often uses cp1252, which cannot
-    encode, for example, Greek letters in a file name that ``coana`` reports.
+    encode, for example, Greek letters in a file or species name that
+    ``coana`` reports. A stream that can be reconfigured gets the
+    ``backslashreplace`` error handler; any other is wrapped. Both are
+    restored on return, so calling :func:`main` from Python leaves the
+    caller's streams as they were.
     """
-    for stream in (sys.stdout, sys.stderr):
+    saved = {"stdout": sys.stdout, "stderr": sys.stderr}
+    restore_errors = []
+    for name, stream in saved.items():
         reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
+        errors = getattr(stream, "errors", None)
+        if reconfigure is not None and isinstance(errors, str):
             try:
                 reconfigure(errors="backslashreplace")
-            except (ValueError, OSError, TypeError):
+                restore_errors.append((stream, errors))
+                continue
+            except (ValueError, OSError, TypeError, AttributeError):
+                pass
+        setattr(sys, name, _EscapingStream(stream))
+    try:
+        yield
+    finally:
+        for name, stream in saved.items():
+            setattr(sys, name, stream)
+        for stream, errors in restore_errors:
+            try:
+                stream.reconfigure(errors=errors)
+            except (ValueError, OSError, TypeError, AttributeError):
                 pass
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    _never_fail_on_output()
-    argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["benchmark"]:
-        # argparse.REMAINDER cannot capture a leading "--help"; forward verbatim.
-        return _cmd_benchmark(argparse.Namespace(rest=argv[1:]))
-    args = _build_parser().parse_args(argv)
-    return int(args.func(args) or 0)
+    with _never_fail_on_output():
+        argv = list(sys.argv[1:] if argv is None else argv)
+        if argv[:1] == ["benchmark"]:
+            # argparse.REMAINDER cannot capture a leading "--help"; forward verbatim.
+            return _cmd_benchmark(argparse.Namespace(rest=argv[1:]))
+        args = _build_parser().parse_args(argv)
+        return int(args.func(args) or 0)
 
 
 if __name__ == "__main__":  # pragma: no cover

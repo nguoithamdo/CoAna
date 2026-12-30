@@ -12,7 +12,7 @@ from oligomer_analysis import PrecomputeConfig, load_cache
 from oligomer_analysis.coanapure import precompute_cache_pure
 
 
-def _centre_only_pdb(tmp_path):
+def _centre_only_pdb(tmp_path, name="centre_only.pdb"):
     """Two 2-atom chains whose residue centres are 6.4 A apart while their
     closest atoms are 7.03 A apart (the geometry of a centre-only contact)."""
     chains = (("A", ((47.0, 50.0, 50.0), (53.0, 50.0, 50.0))),
@@ -27,7 +27,8 @@ def _centre_only_pdb(tmp_path):
                 "{:8.3f}{:8.3f}{:8.3f}  1.00  0.00".format(serial, "BB", "ALA", chain, 1, x, y, z))
         lines.append("TER")
     lines.append("END")
-    path = tmp_path / "centre_only.pdb"
+    path = Path(tmp_path) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n")
     return path
 
@@ -168,20 +169,72 @@ def test_coanapure_verbose_runs_with_a_cp1252_stdout(tmp_path, monkeypatch, name
     assert b"Saved stats:" in stream.buffer.getvalue()
 
 
-def test_reported_stats_file_is_the_written_one(tmp_path, monkeypatch, capsys):
-    from oligomer_analysis._display import cache_file_path, contact_stats_path, printable
+@pytest.mark.parametrize("engine", ["pure", "mdanalysis"])
+@pytest.mark.parametrize("folder", ["old.npz-dir", "\u0141\u00f3d\u017a"])
+def test_reported_stats_file_is_the_written_one(tmp_path, capsys, engine, folder):
+    from oligomer_analysis._display import printable
 
-    d = tmp_path / "old.npz-dir"
+    d = tmp_path / folder
     d.mkdir()
     pdb = _centre_only_pdb(tmp_path)
     out = d / "x.npz"
-    precompute_cache_pure(_cfg(pdb), str(out), verbose=True)
+    if engine == "pure":
+        precompute_cache_pure(_cfg(pdb), str(out), verbose=True)
+    else:
+        pytest.importorskip("MDAnalysis")
+        from oligomer_analysis.precompute import precompute_cache
+
+        precompute_cache(_cfg(pdb, n_jobs=1, chunk_size=1), str(out))
     printed = capsys.readouterr().out
-    stats = contact_stats_path(out)
-    assert stats.exists() and stats.parent == d
-    assert f"Saved stats: {stats}" in printed
+    expected = d / "x_contact_stats.csv"
+    assert expected.is_file()
+    assert f"Saved stats: {printable(expected)}" in printed
+    assert f"Saved cache: {printable(out)}" in printed
+
+
+def test_display_helpers_follow_numpy_and_save_cache():
+    from oligomer_analysis._display import cache_file_path, contact_stats_path, printable
+
     assert cache_file_path("a/b") == Path("a/b.npz")
+    assert cache_file_path("x.npz/") == Path("x.npz")
+    assert cache_file_path("old.npz-dir/") == Path("old.npz-dir.npz")
+    assert contact_stats_path("old.npz-dir/x.npz") == Path("old.npz-dir/x_contact_stats.csv")
     assert printable("\u03b1_syn.npz") == "\\u03b1_syn.npz"
+
+
+@pytest.mark.parametrize("parallel,n_jobs", [("thread", 1), ("process", 2)])
+@pytest.mark.parametrize("traj", ["\u03b1_syn.pdb", "\u03b1 dir/syn.pdb"])
+def test_coanapure_reports_a_non_ascii_trajectory_on_cp1252(tmp_path, monkeypatch, traj, parallel, n_jobs):
+    import io
+    import sys
+
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+    pdb = _centre_only_pdb(tmp_path, traj)
+    out = tmp_path / "\u03b2.npz"
+    precompute_cache_pure(_cfg(pdb, n_jobs=n_jobs), str(out), verbose=True, parallel=parallel)
+    stream.flush()
+    assert out.exists()
+    assert b"\\u03b1" in stream.buffer.getvalue()
+
+
+def test_cli_survives_a_stream_without_reconfigure(tmp_path, monkeypatch):
+    import codecs
+    import io
+    import sys
+    from oligomer_analysis.cli import main
+
+    pdb = _centre_only_pdb(tmp_path)
+    cache = tmp_path / "\u03b1.npz"
+    precompute_cache_pure(_cfg(pdb), str(cache), verbose=False)
+    raw = io.BytesIO()
+    stream = codecs.getwriter("cp1252")(raw, errors="strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+    out = tmp_path / "\u03b1_lineages.csv"
+    assert main(["lineage", str(cache), "-o", str(out)]) == 0
+    assert out.exists()
+    assert sys.stdout is stream  # restored on return
+    assert b"\\u03b1" in raw.getvalue()
 
 
 def test_cluster_transition_matrix_needs_a_shared_chain():

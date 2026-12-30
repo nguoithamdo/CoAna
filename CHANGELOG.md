@@ -28,8 +28,10 @@
 - `build_cluster_transition_matrix` linked a cluster that shares no chain with
   any cluster of the next frame to the first of them (for example a dimer to an
   unrelated dimer, counted as 2 -> 2). Such a cluster is now counted as having
-  no successor (column 0). With the default `min_size=1` every chain is in a
-  cluster of every frame, so default results are unchanged.
+  no successor (column 0). Results are unchanged when the cluster lists of
+  every frame cover the same complete set of chains, as `clusters_from_cmap`
+  returns them; they can change for prefiltered lists, such as the
+  `frames_clusters` of a default lineage build, which omit unclustered chains.
 - Messages that name a file, in both engines and in the report, timeline,
   HTML and CSV writers, escape non-ASCII characters, and the reported statistics
   file is the one actually written (`old.npz-dir/x.npz` gave a wrong name).

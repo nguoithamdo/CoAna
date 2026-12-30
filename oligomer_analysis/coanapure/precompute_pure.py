@@ -1335,7 +1335,7 @@ def precompute_cache_pure(
         )
         if verbose:
             print(
-                f"CoAnaPure precompute: {len(wanted)} frames from {cfg.traj_file} "
+                f"CoAnaPure precompute: {len(wanted)} frames from {printable(cfg.traj_file)} "
                 f"[{traj_format}], {workers} processes",
                 flush=True,
             )
@@ -1442,7 +1442,7 @@ def precompute_cache_pure(
 
         if verbose:
             print(
-                f"CoAnaPure precompute: {len(wanted)} frames from {cfg.traj_file} "
+                f"CoAnaPure precompute: {len(wanted)} frames from {printable(cfg.traj_file)} "
                 f"[{traj_format}], n_jobs={workers}",
                 flush=True,
             )
