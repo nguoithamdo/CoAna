@@ -8,15 +8,22 @@
   residue-centre cache of the whole system when asked for something else. It
   now raises `ValueError` naming the setting and pointing to
   `precompute_cache_pure`, and records `contact_mode` and `engine` in the cache
-  metadata. The command line always used CoAnaPure and is not affected.
+  metadata. The `coana precompute` command uses CoAnaPure and is not affected;
+  `coana benchmark` runs this engine with supported settings only. A blank
+  selection string is refused, as in CoAnaPure.
 - The help of `--contact-mode` and a comment in `PrecomputeConfig` claimed that
   `min_atom` always finds at least as many contacts as `residue_cog`. That is
   false: a residue centre can lie within the cutoff while every atom pair lies
-  outside it. Both texts now say that neither contact set contains the other.
+  outside it. Both texts now say that neither contact set is guaranteed to
+  contain the other.
   A whole-system selection (`selection='all'`) is still accepted, as in CoAnaPure.
 - The MDAnalysis engine printed a check mark that Windows cannot encode when
   output goes to a console or file in cp1252, so it crashed after saving the
   cache. It now prints plain ASCII, like the rest of the package.
+- `transition_counts`: the docstring claimed that every row and column of the
+  count matrix balances. Steps from the `solution` state include the smaller
+  pieces of splits as well as births; the docstring now says so. Counts are
+  unchanged.
 - Tests: `tests/test_v3102_contact_rules.py`.
 
 ## 3.10.1 — 2026-12-08

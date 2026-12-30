@@ -121,9 +121,13 @@ def transition_counts(
     A cluster's successor is the cluster in the next frame it shares the most
     members with, which is the same "largest overlap" rule the whole-system
     transition matrix already uses.  With ``include_solution`` a pseudo-state
-    ``solution`` absorbs clusters that dissolve and emits clusters that appear,
-    so every row and column balances and the matrix can be normalised into a
-    proper Markov transition matrix.
+    ``solution`` receives a step from every cluster with no successor and sends
+    a step to every next-frame cluster that no predecessor chose as its
+    successor. Those include births and the smaller pieces of splits, so the
+    steps from ``solution`` are not a count of births. Every cluster of a frame
+    before the last contributes exactly one outgoing step, so each row sums to
+    the number of times its state was left and the matrix can be normalised
+    row-wise into a Markov transition matrix.
 
     Returns ``(state_names, counts)`` with ``counts[i, j]`` the number of
     observed ``i -> j`` steps.

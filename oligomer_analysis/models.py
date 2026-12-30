@@ -66,7 +66,8 @@ class PrecomputeConfig:
     # segmentation. One clause with optional negation, e.g. "resname BB",
     # "not resname W ION", "resid 1-128", "chain A B", "index 0-829".
     # Ranges are inclusive; resid/chain follow the topology file, index is the
-    # 0-based atom index. The MDAnalysis engine ignores this field.
+    # 0-based atom index. The MDAnalysis engine accepts only None or "all"
+    # (the whole system) and refuses any other selection.
     selection: Optional[str] = None
 
     # CoAnaPure-only, mixtures. One string naming every molecular species in

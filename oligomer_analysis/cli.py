@@ -1175,7 +1175,7 @@ def _build_parser() -> argparse.ArgumentParser:
              "minimum distance over all atom pairs, the convention used by "
              "OLIGAMIX, ATRANET and most of the aggregation literature. The two "
              "rules can select different residue pairs at the same cutoff; "
-             "neither contact set contains the other in general.")
+             "neither contact set is guaranteed to contain the other.")
     p.add_argument("--broadcast-box", action="store_true",
                    help="apply the first CRYST1 box to every frame (physically "
                         "correct PBC for constant-volume runs; default keeps "

@@ -105,3 +105,29 @@ def test_package_prints_only_ascii():
             if re.search(r"\bprint\(", line) and any(ord(c) > 127 for c in line):
                 bad.append(f"{p.relative_to(root)}:{i}")
     assert not bad, bad
+
+
+@pytest.mark.parametrize("selection", ["", "   "])
+def test_mdanalysis_engine_refuses_a_blank_selection(tmp_path, selection):
+    pytest.importorskip("MDAnalysis")
+    from oligomer_analysis.precompute import precompute_cache
+
+    pdb = _centre_only_pdb(tmp_path)
+    with pytest.raises(ValueError, match="empty selection"):
+        precompute_cache(_cfg(pdb, n_jobs=1, chunk_size=1, selection=selection), str(tmp_path / "x.npz"))
+
+
+def test_mdanalysis_engine_runs_with_a_cp1252_stdout(tmp_path, monkeypatch):
+    """A console or redirected file on Windows encodes with cp1252."""
+    pytest.importorskip("MDAnalysis")
+    import io
+    import sys
+    from oligomer_analysis.precompute import precompute_cache
+
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+    pdb = _centre_only_pdb(tmp_path)
+    out = tmp_path / "cp1252.npz"
+    precompute_cache(_cfg(pdb, n_jobs=1, chunk_size=1), str(out))
+    stream.flush()
+    assert out.exists()

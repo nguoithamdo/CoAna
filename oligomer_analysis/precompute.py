@@ -402,8 +402,12 @@ def _unsupported_settings(cfg: PrecomputeConfig) -> List[str]:
     if mode != "residue_cog":
         bad.append(f"contact_mode={mode!r}")
     sel = getattr(cfg, "selection", None)
-    if sel is not None and sel.strip().lower() not in ("", "all"):  # "all" = whole system, as in CoAnaPure
-        bad.append(f"selection={sel!r}")
+    if sel is not None:
+        norm = sel.strip().lower()
+        if not norm:  # CoAnaPure rejects a blank selection too
+            raise ValueError("empty selection string; use None or 'all' for the whole system")
+        if norm != "all":  # "all" = whole system, as in CoAnaPure
+            bad.append(f"selection={sel!r}")
     if getattr(cfg, "species_spec", None):
         bad.append("species_spec")
     if getattr(cfg, "contact_classes", False):

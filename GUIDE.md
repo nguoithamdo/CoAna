@@ -329,7 +329,7 @@ Every command prints its options with `--help`. `--contact-mode` chooses how
 a contact is decided: `residue_cog` (default, the distance between residue
 centres of geometry) or `min_atom` (the minimum distance over all atom pairs).
 The two rules can pick different residue pairs at the same cutoff; neither set
-contains the other. The MDAnalysis engine (`precompute_cache` in Python)
+is guaranteed to contain the other. The MDAnalysis engine (`precompute_cache` in Python)
 supports `residue_cog` only and refuses CoAnaPure-only settings.
 
 Frame specifications use Python slice semantics: `0:5001` = frames 0..5000
