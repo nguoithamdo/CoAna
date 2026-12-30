@@ -61,14 +61,26 @@ EVENT_NAMES = {
 }
 
 
-def _frame_step(frames) -> int:
-    """Spacing of consecutive analysed frames (1 unless the cache was strided)."""
+def _frame_step(frames, fallback: int = 1) -> int:
+    """Spacing of consecutive analysed frames (1 unless the cache was strided).
+
+    A segment that lived for one frame cannot show its own spacing, so the
+    caller passes the stride of the whole analysis as ``fallback``; drawing it
+    one frame wide on a strided cache would make it ten times too narrow.
+    """
     if len(frames) > 1:
         diffs = np.diff(np.asarray(frames, dtype=float))
         diffs = diffs[diffs > 0]
         if diffs.size:
             return int(np.min(diffs))
-    return 1
+    return int(fallback)
+
+
+def _global_step(result) -> int:
+    """The stride of the analysis, from every segment that spans two frames."""
+    steps = [_frame_step(seg.frames, 0) for seg in getattr(result, "segments", [])]
+    steps = [st for st in steps if st > 0]
+    return min(steps) if steps else 1
 
 
 @styled
@@ -130,9 +142,10 @@ def plot_whole_system_background(
     ax.plot(x, df_system[total_col], color=PALETTE['grey'], label='All contacts', **line)
     ax.plot(x, df_system[inter_col], color=PALETTE['blue'], label='Inter-monomer', **line)
     calibrate_contact_axis(ax, cal, ylabel='Residue contacts')
-    ax.set_ylim(bottom=0)
+    if cal.contact_ylim is None and cal.contact_scale == 'linear':
+        ax.set_ylim(bottom=0)
     if show:
-        ax.legend(loc='center right')
+        ax.legend(loc='best')
 
     ax = axes[1, 1]
     ax.plot(x, df_system['n_bound_monomers'], color=PALETTE['blue'], label='Bound', **step)
@@ -141,14 +154,14 @@ def plot_whole_system_background(
     ax.set_ylim(bottom=0)
     integer_axis(ax, 'y')
     if show:
-        ax.legend(loc='center right')
+        ax.legend(loc='best')
 
     denom = (df_system['n_bound_monomers'] + df_system['n_free_monomers']).replace(0, np.nan)
     bound_fraction = df_system['n_bound_monomers'] / denom
     ax = axes[1, 2]
     ax.plot(x, bound_fraction, color=PALETTE['blue'], **step)
     ax.set_ylabel('Fraction of monomers bound')
-    ax.set_ylim(0, 1.0)
+    ax.set_ylim(-0.02, 1.02)
 
     for ax in axes.flat:
         ax.set_xlabel(xlabel)
@@ -258,11 +271,14 @@ def plot_lineage_graph(
         rng = np.random.default_rng(layout_seed)
         jitter = rng.uniform(-0.18, 0.18, size=len(result.segments))
         ypos = {}
+        step = _global_step(result)
         values = np.asarray(raw_values, dtype=float)
         if values.size and np.nanmax(values) > np.nanmin(values):
             widths = 0.6 + 1.8 * (values - np.nanmin(values)) / (np.nanmax(values) - np.nanmin(values))
         else:
             widths = np.full(len(result.segments), 1.0)
+        # A segment whose score is missing is still drawn, at the default width.
+        widths = np.where(np.isfinite(widths), widths, 1.0)
         for k, seg in enumerate(result.segments):
             ypos[seg.segment_id] = seg.mean_size + jitter[k]
         seg_by_id = {seg.segment_id: seg for seg in result.segments}
@@ -272,7 +288,8 @@ def plot_lineage_graph(
                     ps, cs = seg_by_id.get(parent), seg_by_id.get(child)
                     if ps is None or cs is None or not ps.frames or not cs.frames:
                         continue
-                    xs, _ = time_axis([ps.end_frame, cs.start_frame], cal)
+                    # from the right edge of the parent, not from its last frame
+                    xs, _ = time_axis([ps.end_frame + _frame_step(ps.frames, step), cs.start_frame], cal)
                     ax.plot(xs, [ypos[parent], ypos[child]], color=EVENT_COLORS.get(ev.event_type, PALETTE['grey']),
                             linewidth=0.5, alpha=0.8, zorder=1, solid_capstyle='butt')
         order = sorted(range(len(result.segments)), key=lambda i: CLASS_ORDER.index(seg_class[i]) if seg_class[i] in CLASS_ORDER else 3, reverse=True)
@@ -280,7 +297,7 @@ def plot_lineage_graph(
             seg = result.segments[k]
             if not seg.frames:
                 continue
-            xs, _ = time_axis([seg.start_frame, seg.end_frame + _frame_step(seg.frames)], cal)
+            xs, _ = time_axis([seg.start_frame, seg.end_frame + _frame_step(seg.frames, step)], cal)
             ax.plot(xs, [ypos[seg.segment_id]] * 2, color=CLASS_COLORS.get(seg_class[k], PALETTE['grey']),
                     linewidth=float(widths[k]), solid_capstyle='butt', zorder=2)
         texts = []
@@ -295,7 +312,9 @@ def plot_lineage_graph(
         _, xlabel = time_axis([0], cal)
         ax.set_xlabel(xlabel)
         observed_max = max((seg.max_size for seg in result.segments), default=None)
-        calibrate_size_axis(ax, cal, observed_max=observed_max, ylabel='Mean segment size (monomers)')
+        # room for the jitter, so a dimer-only run does not clip its own bars
+        calibrate_size_axis(ax, cal, observed_max=(observed_max + 0.25) if observed_max is not None else None,
+                            ylabel='Mean segment size (monomers)')
         if show:
             _fate_legend(ax, classes_present, events_present)
         declutter_texts(ax, texts)
@@ -368,6 +387,8 @@ def plot_lineage_fate(
     # into blobs. Single-frame segments always get a dot, or they vanish.
     n_axis = len(result.frames_clusters) if result.frames_clusters is not None else 0
     axis_style = series_style(n_axis, cal)
+    fate_step = _global_step(result)
+    annotations = []
     # Draw the most common class first so that rare classes stay visible on top.
     lineages = sorted(result.lineages, key=lambda lin: -counts.get(lin.class_label, 0))
     for z, lin in enumerate(lineages):
@@ -376,19 +397,26 @@ def plot_lineage_fate(
             seg = seg_by_id[sid]
             if not seg.frames:
                 continue
-            xs, _ = time_axis(list(seg.frames) + [seg.frames[-1] + _frame_step(seg.frames)], cal)
+            xs, _ = time_axis(list(seg.frames) + [seg.frames[-1] + _frame_step(seg.frames, fate_step)], cal)
             ys = list(seg.sizes) + [seg.sizes[-1]]
             kw = dict(axis_style)
             if seg.duration == 1 and 'marker' not in kw:
                 kw.update(marker='o', markersize=max(1.5, 0.6 * cal.marker_size), markevery=[0])
+            elif kw.get('marker'):
+                # The last point exists to close the final step; the oligomer was
+                # no longer there, so it gets no marker.
+                kw['markevery'] = slice(0, -1)
             ax.plot(xs, ys, color=color, drawstyle='steps-post', alpha=0.9, solid_capstyle='butt',
                     zorder=1 + 1.0 / (1 + counts.get(lin.class_label, 0)), **kw)
             if annotate:
-                ax.annotate(sid, (xs[0], ys[0]), xytext=(0, 2), textcoords='offset points', fontsize=6, color=color)
+                annotations.append(ax.annotate(sid, (xs[0], ys[0]), xytext=(0, 2), textcoords='offset points',
+                                               fontsize=6, color=color))
     _, xlabel = time_axis([0], cal)
     ax.set_xlabel(xlabel)
     calibrate_size_axis(ax, cal, observed_max=observed_max, ylabel='Oligomer size (monomers)')
     apply_frame_xlim(ax, cal)
+    if annotations:
+        declutter_texts(ax, annotations)
     if legend_enabled(cal, show_legend):
         from matplotlib.lines import Line2D
         handles = [
@@ -417,6 +445,7 @@ def plot_on_off_pathway_dashboards(
     off_lineage_id: Optional[str] = None,
     calibration: Optional[PlotCalibration | dict] = None,
     show_legend: Optional[bool] = None,
+    show: bool = True,
 ):
     """Deep-dive dashboards for representative on- and off-pathway lineages.
 
@@ -453,6 +482,7 @@ def plot_on_off_pathway_dashboards(
             hide_oligomer_curve=True,
             calibration=calibration,
             show_legend=show_legend,
+            show=show,
         )
     if off_lineage is not None and rep_by_lineage.get(off_lineage.lineage_id) is not None:
         pathway = rep_by_lineage[off_lineage.lineage_id]
@@ -469,6 +499,7 @@ def plot_on_off_pathway_dashboards(
             hide_oligomer_curve=True,
             calibration=calibration,
             show_legend=show_legend,
+            show=show,
         )
     return outputs
 

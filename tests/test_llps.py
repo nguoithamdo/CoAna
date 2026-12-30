@@ -312,7 +312,7 @@ def test_dense_phase_figure_draws_on_current_matplotlib(growth_lineages_llps):
     fig, axes, _ts, _tbl = figure_llps_coupling(cache, result)
     # All three fate classes stay on the axis, in a fixed order, even when the
     # run has no lineage of that class, so two runs can be compared.
-    assert [t.get_text() for t in axes[1].get_xticklabels()] == [
+    assert [t.get_text().split("\n")[0] for t in axes[1].get_xticklabels()] == [
         "On-pathway", "Off-pathway", "Uncertain"
     ]
     plt.close(fig)

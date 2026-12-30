@@ -247,10 +247,11 @@ def plot_lineage_temporal_network(
     ``time_per_frame`` only to relabel it (the positions stay frame numbers).
     """
     go = _require_plotly()
-    from .plotting_common import resolve_plot_calibration
+    from .plotting_common import _checked_time_step, resolve_plot_calibration
 
     cal = resolve_plot_calibration(calibration)
-    x_axis_title = "Frame" if cal.time_per_frame is None else f"Frame (1 frame = {cal.time_per_frame:g} {cal.time_unit})"
+    dt = _checked_time_step(cal)
+    x_axis_title = "Frame" if dt is None else f"Frame (1 frame = {dt:g} {cal.time_unit})"
     df_seg, df_event, y_tickvals, y_ticktext, _ = build_temporal_network_dataframe(
         lineage_result,
         lineage_ids=lineage_ids,

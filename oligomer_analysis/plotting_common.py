@@ -586,7 +586,11 @@ def save_figure(fig, path, *, formats: Optional[Sequence[str]] = None, dpi: int 
     target = Path(path)
     if formats:
         kinds = [str(f).lower().lstrip(".") for f in formats]
-        paths = [target.with_suffix("." + k) for k in kinds]
+        # Replace the suffix only when it is an image suffix: "fig_v3.11" is a
+        # stem, not a file with an ".11" extension.
+        known = {"png", "pdf", "svg", "eps", "ps", "jpg", "jpeg", "tif", "tiff"}
+        drop = target.suffix.lower().lstrip(".") in known
+        paths = [(target.with_suffix("." + k) if drop else Path(str(target) + "." + k)) for k in kinds]
     else:
         if not target.suffix:
             raise ValueError("save_figure needs a file suffix (e.g. .pdf) or formats=...")
@@ -649,6 +653,17 @@ def _drawn_tick_labels(axis):
     return labels
 
 
+def _all_axes(fig):
+    """Every axes of a figure, inset axes included."""
+    found = []
+    stack = list(fig.axes)
+    while stack:
+        ax = stack.pop()
+        found.append(ax)
+        stack.extend(list(getattr(ax, "child_axes", []) or []))
+    return found
+
+
 def audit_figure(fig, *, min_font: float = 5.0, max_font: float = 10.0, tolerance_px: float = 1.0) -> list:
     """Check a figure for layout faults and return a list of problems.
 
@@ -664,7 +679,7 @@ def audit_figure(fig, *, min_font: float = 5.0, max_font: float = 10.0, toleranc
     fw, fh = fig.bbox.width, fig.bbox.height
     items = []
     skip = set()
-    for ax in fig.axes:
+    for ax in _all_axes(fig):
         if not ax.axison:
             skip.update(id(t) for t in ax.get_xticklabels() + ax.get_yticklabels())
             skip.update({id(ax.xaxis.label), id(ax.yaxis.label)})

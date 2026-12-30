@@ -1,0 +1,503 @@
+# Copyright (c) 2026 Nguyen Truong Co
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""Build the CoAna manual: run every example, then assemble the PDF.
+
+Nothing in the manual is typed by hand. This script
+
+1. builds the demo systems (``scripts/make_demo_system.py``),
+2. runs every command of the recipe below and captures its real output,
+3. draws the figure gallery from those runs,
+4. generates the command reference from the CLI itself, the Python reference
+   from the docstrings, and the output-column tables from the files produced,
+5. fills the placeholders in ``chapters/*.md`` and writes ``manual.md``,
+6. renders ``CoAna_manual.pdf`` with pandoc and XeLaTeX.
+
+Usage::
+
+    python docs/manual/build.py                     # demo systems only
+    python docs/manual/build.py --alpha-syn CACHE    # also the real-run chapter
+    python docs/manual/build.py --no-pdf             # Markdown only
+
+A command that fails stops the build: a manual must not show output that the
+reader cannot reproduce.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Sequence
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+CHAPTERS = HERE / "chapters"
+PLACEHOLDER = re.compile(r"\{\{\s*(run|file|figure|include|value)\s*:\s*([^}]+?)\s*\}\}")
+
+# The manual's figures are drawn at these widths (inches), matching the house style.
+FIG_DPI = 300
+
+
+# --------------------------------------------------------------------------- #
+# running the examples
+# --------------------------------------------------------------------------- #
+
+class Runner:
+    """Runs the manual's commands and remembers what they printed."""
+
+    def __init__(self, work: Path, python: str) -> None:
+        self.work = work
+        self.python = python
+        self.out = work / "out"
+        self.data = work / "data"
+        self.figures = work / "figures"
+        for d in (self.out, self.data, self.figures):
+            d.mkdir(parents=True, exist_ok=True)
+        self.records: Dict[str, dict] = {}
+        self.values: Dict[str, str] = {}
+
+    # the path the manual shows instead of the build directory
+    def shown(self, path) -> str:
+        """Rewrite a build path as the relative path a reader would type.
+
+        The manual must not print where it happened to be built: that is both
+        noise and somebody's home directory.
+        """
+        text = str(path)
+        # A path inside a Python snippet appears as a repr, with its separators
+        # doubled, so every spelling has to be replaced.
+        def spellings(p):
+            raw = str(p)
+            return (raw, raw.replace("\\", "/"), raw.replace("\\", "\\\\"))
+
+        for real, pretty in ((self.data, "data"), (self.out, "out"), (self.figures, "figures")):
+            for form in spellings(real):
+                text = text.replace(form + os.sep, pretty + "/").replace(form + "/", pretty + "/")
+                text = text.replace(form, pretty)
+        for form in spellings(self.work):
+            text = text.replace(form + os.sep, "").replace(form + "/", "").replace(form, ".")
+        return text.replace("\\", "/").replace("//", "/").replace("https:/", "https://")
+
+    def coana(self, name: str, args: Sequence[str], *, timeout: int = 1800,
+              expect: Sequence[int] = (0,)) -> dict:
+        """Run ``coana <args>`` and record the command line and its output.
+
+        ``expect`` lists the exit codes the manual's text accounts for: a command
+        such as ``converged`` reports "not converged" with status 1 on purpose.
+        """
+        argv = [self.python, "-m", "oligomer_analysis", *[str(a) for a in args]]
+        start = time.time()
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                              cwd=str(self.work), env={**os.environ, "PYTHONIOENCODING": "utf-8",
+                                                       "MPLBACKEND": "Agg"})
+        seconds = time.time() - start
+        if proc.returncode not in tuple(expect):
+            raise RuntimeError(f"{name}: coana exited {proc.returncode}\n{proc.stdout}\n{proc.stderr}")
+        shown_cmd = "coana " + " ".join(self.shown(a) for a in args)
+        record = {"command": shown_cmd, "exit": int(proc.returncode),
+                  "stdout": self.shown(proc.stdout.replace("\r\n", "\n").rstrip()),
+                  "stderr": self.shown(proc.stderr.replace("\r\n", "\n").rstrip()),
+                  "seconds": round(seconds, 1)}
+        self.records[name] = record
+        print(f"  {name}: {seconds:.1f} s", flush=True)
+        return record
+
+    def python_block(self, name: str, code: str, *, timeout: int = 1800) -> dict:
+        """Run a Python snippet and record the snippet with its output."""
+        script = self.work / f"_snippet_{name}.py"
+        script.write_text(textwrap.dedent(code).strip() + "\n", encoding="utf-8")
+        proc = subprocess.run([self.python, str(script)], capture_output=True, text=True, timeout=timeout,
+                              cwd=str(self.work), env={**os.environ, "PYTHONIOENCODING": "utf-8",
+                                                       "MPLBACKEND": "Agg"})
+        if proc.returncode != 0:
+            raise RuntimeError(f"{name}: python exited {proc.returncode}\n{proc.stdout}\n{proc.stderr}")
+        record = {"command": None, "code": self.shown(textwrap.dedent(code).strip()),
+                  "stdout": self.shown(proc.stdout.replace("\r\n", "\n").rstrip()), "stderr": "",
+                  "seconds": 0.0}
+        self.records[name] = record
+        print(f"  {name}: python ok", flush=True)
+        return record
+
+
+# --------------------------------------------------------------------------- #
+# the recipe: every example in the manual
+# --------------------------------------------------------------------------- #
+
+def run_examples(run: Runner, alpha_syn: Optional[Path]) -> None:
+    sys.path.insert(0, str(HERE / "scripts"))
+    import make_demo_system
+
+    info = make_demo_system.build(run.data)
+    run.values["demo_growth_chains"] = str(info["growth"]["n_chains"])
+    run.values["demo_growth_frames"] = str(info["growth"]["frames"])
+    run.values["demo_mixture_frames"] = str(info["mixture"]["frames"])
+    growth_gro = run.data / "demo_growth.gro"
+    mixture_gro = run.data / "demo_mixture.gro"
+    cache = run.out / "growth.npz"
+    mixture_cache = run.out / "mixture.npz"
+
+    # --- Stage A: contacts -------------------------------------------------- #
+    run.coana("precompute", ["precompute", "--traj", growth_gro, "--frames", "all", "--cutoff", "6.5",
+                             "--intra-exclude", "0", "--segment-mode", "atom_blocks",
+                             "--atoms-per-monomer", "8", "--n-monomers", "16", "-o", cache])
+    run.coana("info", ["info", cache])
+
+    # --- Stage B: lineages and fates ---------------------------------------- #
+    run.coana("lineage", ["lineage", cache, "--inter-thresh", "1", "--min-size", "6", "--min-duration", "3",
+                          "-o", run.out / "lineages.csv"])
+    run.coana("features", ["features", cache, "--inter-thresh", "1", "--min-size", "6", "--min-duration", "3",
+                           "-o", run.out / "segment_features.csv",
+                           "--per-lineage", run.out / "lineage_features.csv",
+                           "--timeseries", run.out / "segment_series.csv",
+                           "--routes", run.out / "root_routes.csv"])
+    run.coana("survival", ["survival", cache, "--inter-thresh", "1", "--min-size", "6", "--min-duration", "3",
+                           "--dt", "0.5", "--time-unit", "ns", "-o", run.out / "survival_table.csv",
+                           "--lifetimes", run.out / "lifetimes.csv", "--rates", run.out / "per_size_rates.csv",
+                           "--target", run.out / "time_to_target.csv"])
+    run.coana("export", ["export", cache, "--what", "both", "--inter-thresh", "1", "--min-size", "6",
+                         "--min-duration", "3", "--out-dir", run.out / "graphs"])
+    # status 1 means "not a steady state", which is what this demo shows
+    run.coana("converged", ["converged", cache, "--all"], timeout=600, expect=(0, 1))
+
+    # --- the two-species system --------------------------------------------- #
+    species_spec = "A:12x8,B:6x4"
+    run.coana("precompute_mixture",
+              ["precompute", "--traj", mixture_gro, "--frames", "all", "--cutoff", "6.5",
+               "--intra-exclude", "0", "--species", species_spec,
+               "--contact-classes", "--hotspot-blocks", "4", "-o", mixture_cache])
+    run.coana("species", ["species", mixture_cache, "--inter-thresh", "1", "--min-size", "2",
+                          "-o", run.out / "species.csv"])
+    run.coana("partition", ["partition", mixture_cache, "--inter-thresh", "1",
+                            "-o", run.out / "partition.csv"])
+    run.coana("chemistry", ["chemistry", mixture_cache, "-o", run.out / "chemistry.csv",
+                            "--per-lineage", run.out / "chemistry_per_lineage.csv"])
+    run.coana("hotspots", ["hotspots", mixture_cache, "--species-a", "A", "--species-b", "B",
+                           "-o", run.out / "hotspots.csv"])
+    run.coana("mechanism", ["mechanism", mixture_cache, "--guest", "B", "--commit-size", "6",
+                            "--inter-thresh", "1", "-o", run.out / "mechanism.csv"])
+
+    # --- comparing runs ------------------------------------------------------ #
+    run.coana("compare_roots", ["compare-roots", cache, "--other", cache, "--inter-thresh", "1",
+                                "--min-size", "6", "--min-duration", "3",
+                                "-o", run.out / "root_match.csv"])
+    run.coana("compare", ["compare", cache, mixture_cache, "--skip-errors", "-o", run.out / "runs.csv"])
+
+    # --- the deliverables ---------------------------------------------------- #
+    run.coana("report", ["report", cache, "-o", run.out / "growth_report.html", "--inter-thresh", "1",
+                         "--min-size", "6", "--min-duration", "3", "--time-per-frame", "0.5",
+                         "--time-unit", "ns"])
+    run.coana("timeline", ["timeline", cache, "-o", run.out / "growth_timeline.html",
+                           "--inter-thresh", "1", "--min-size", "6", "--min-duration", "3"])
+    run.coana("citations", ["citations"])
+    run.coana("version", ["version"])
+
+    # --- the figure gallery --------------------------------------------------- #
+    # --- the Python interface ------------------------------------------------ #
+    run.python_block("api_basics", f"""
+        import oligomer_analysis as oa
+
+        cache = oa.load_cache({str(cache)!r})
+        result = oa.build_lineages_from_cache(
+            cache, inter_thresh=1, cluster_min_size=2,
+            target_config=oa.TargetStateConfig(min_size=6, min_duration=3, min_contribution=0.7),
+        )
+        print("segments:", len(result.segments))
+        print("lineages:", len(result.lineages))
+        print("events   :", len(result.events))
+        for lineage in result.lineages:
+            print(f"  {{lineage.lineage_id}}: {{lineage.class_label}}, "
+                  f"{{len(lineage.segment_ids)}} segments, "
+                  f"contribution {{lineage.contribution_score:.2f}}")
+    """)
+
+    run.python_block("api_figure", f"""
+        import matplotlib
+        matplotlib.use("Agg")
+
+        import oligomer_analysis as oa
+
+        cache = oa.load_cache({str(cache)!r})
+        result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+
+        # one calibration for every figure of a study: physical time, size axis
+        style = oa.PlotCalibration(time_per_frame=0.5, time_unit="ns", max_oligomer_size=16)
+
+        fig, ax = oa.plot_lineage_fate(result, calibration=style, show_legend=True)
+        print("layout problems:", oa.audit_figure(fig) or "none")
+        written = oa.save_figure(fig, {str(run.figures / 'api_fate')!r}, formats=("pdf", "png"))
+        print("wrote", ", ".join(p.name for p in written))
+    """)
+
+    # --- the figure gallery --------------------------------------------------- #
+    gallery(run, cache, alpha_syn)
+
+
+def gallery(run: Runner, cache: Path, alpha_syn: Optional[Path]) -> None:
+    """Draw one example of every figure CoAna makes."""
+    script = HERE / "scripts" / "make_gallery.py"
+    argv = [run.python, str(script), str(cache), str(run.figures), "--dpi", str(FIG_DPI)]
+    if alpha_syn is not None:
+        argv += ["--alpha-syn", str(alpha_syn)]
+    proc = subprocess.run(argv, capture_output=True, text=True, cwd=str(run.work),
+                          env={**os.environ, "MPLBACKEND": "Agg", "PYTHONIOENCODING": "utf-8"})
+    if proc.returncode != 0:
+        raise RuntimeError(f"gallery failed:\n{proc.stdout}\n{proc.stderr}")
+    print(proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "  gallery ok", flush=True)
+    manifest = json.loads((run.figures / "gallery.json").read_text(encoding="utf-8"))
+    run.values["gallery_count"] = str(len(manifest))
+    run.values.update({f"figure_caption_{k}": v["caption"] for k, v in manifest.items()})
+
+
+# --------------------------------------------------------------------------- #
+# generated reference chapters
+# --------------------------------------------------------------------------- #
+
+def cli_reference(run: Runner) -> str:
+    """The command reference, taken from the CLI's own help."""
+    from oligomer_analysis import cli
+
+    parser = cli._build_parser()
+    sub = next(a for a in parser._actions if hasattr(a, "choices") and isinstance(a.choices, dict))
+    lines = ["Every command below is printed by `coana <command> --help`; this section is generated",
+             "from the same definitions, so it cannot drift from the program.", ""]
+    for name, p in sub.choices.items():
+        lines.append(f"### `coana {name}`")
+        lines.append("")
+        summary = (p.description or "").strip() or (sub._choices_actions and "")
+        if summary:
+            lines.append(summary)
+            lines.append("")
+        text = p.format_help().replace("python -m oligomer_analysis", "coana")
+        text = re.sub(r"^usage: coana ", "usage: coana ", text)
+        lines.append("```text")
+        lines.append(text.rstrip())
+        lines.append("```")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def api_reference(run: Runner) -> str:
+    """The Python reference, taken from the package's own docstrings."""
+    import inspect
+
+    import oligomer_analysis as oa
+
+    groups = [
+        ("Reading and writing caches", ["load_cache", "precompute_cache", "subset_cache"]),
+        ("Lineages and fates", ["build_lineages_from_cache", "TargetStateConfig", "lineage_summary_dataframe",
+                                "filter_lineages", "compare_root_fates", "directed_fates", "lineage_warnings"]),
+        ("Per-oligomer records", ["build_feature_table", "build_commitment_feature_table",
+                                  "compute_lineage_commitment_scores"]),
+        ("Lifetimes", ["survival_table", "lifetime_summary", "per_size_rates"]),
+        ("Species and chemistry", ["species_summary", "partition_table", "contact_class_table",
+                                   "residue_hotspot_matrix"]),
+        ("Figures", ["PlotCalibration", "plot_whole_system_background", "plot_lineage_graph",
+                     "plot_lineage_fate", "monitor_oligomer_label", "plot_oligomer_panel",
+                     "draw_transition_graph_from_prob"]),
+        ("Reports", ["generate_html_report", "generate_lineage_timeline"]),
+    ]
+    lines = ["Every entry is the object's own docstring. `import oligomer_analysis as oa` gives all of them.", ""]
+    for title, names in groups:
+        present = [n for n in names if hasattr(oa, n)]
+        if not present:
+            continue
+        lines.append(f"### {title}")
+        lines.append("")
+        for name in present:
+            obj = getattr(oa, name)
+            try:
+                signature = str(inspect.signature(obj))
+            except (TypeError, ValueError):
+                signature = ""
+            doc = inspect.getdoc(obj) or "(no docstring)"
+            first = doc.split("\n\n")[0].strip()
+            lines.append(f"**`{name}{signature}`**")
+            lines.append("")
+            lines.append(first)
+            lines.append("")
+    return "\n".join(lines)
+
+
+def columns_reference(run: Runner) -> str:
+    """What every column of the produced tables means, read from the files."""
+    import pandas as pd
+
+    from oligomer_analysis import column_docs
+
+    wanted = [
+        ("lineages.csv", run.out / "lineages.csv"),
+        ("lineage_features.csv", run.out / "lineage_features.csv"),
+        ("segment_features.csv", run.out / "segment_features.csv"),
+        ("survival_table.csv", run.out / "survival_table.csv"),
+        ("per_size_rates.csv", run.out / "per_size_rates.csv"),
+        ("chemistry.csv", run.out / "chemistry.csv"),
+    ]
+    lines = ["The tables below are the ones the manual's example produced; the columns are read from those",
+             "files, so a column that is not listed here is not written by this version.", ""]
+    for title, path in wanted:
+        if not path.exists():
+            continue
+        df = pd.read_csv(path)
+        lines.append(f"### `{title}`")
+        lines.append("")
+        lines.append(f"{len(df)} rows, {len(df.columns)} columns.")
+        lines.append("")
+        lines.append("| Column | Meaning |")
+        lines.append("|---|---|")
+        for col in df.columns:
+            lines.append(f"| `{col}` | {column_docs.describe(col)} |")
+        lines.append("")
+    return "\n".join(lines)
+
+
+GENERATED: Dict[str, Callable[[Runner], str]] = {
+    "cli_reference": cli_reference,
+    "api_reference": api_reference,
+    "columns_reference": columns_reference,
+}
+
+
+# --------------------------------------------------------------------------- #
+# assembling the manual
+# --------------------------------------------------------------------------- #
+
+def fill(text: str, run: Runner, generated: Dict[str, str]) -> str:
+    def replace(match: re.Match) -> str:
+        kind, arg = match.group(1), match.group(2).strip()
+        if kind == "run":
+            return render_run(run, arg)
+        if kind == "file":
+            return render_file(run, arg)
+        if kind == "figure":
+            return render_figure(run, arg)
+        if kind == "include":
+            if arg not in generated:
+                raise KeyError(f"unknown generated section: {arg}")
+            return generated[arg]
+        if kind == "value":
+            if arg not in run.values:
+                raise KeyError(f"unknown value: {arg}")
+            return run.values[arg]
+        raise KeyError(kind)
+
+    return PLACEHOLDER.sub(replace, text)
+
+
+def render_run(run: Runner, spec: str) -> str:
+    name, _, options = spec.partition("|")
+    name = name.strip()
+    if name not in run.records:
+        raise KeyError(f"no recorded run called '{name}'")
+    record = run.records[name]
+    opts = {k.strip() for k in options.split(",") if k.strip()}
+    head = int(next((o.split("=")[1] for o in opts if o.startswith("head=")), 0) or 0)
+    out = record["stdout"]
+    if head:
+        kept = out.splitlines()[:head]
+        if len(out.splitlines()) > head:
+            kept.append(f"... ({len(out.splitlines()) - head} more lines)")
+        out = "\n".join(kept)
+    if record["command"] is None:
+        block = ["```python", record["code"], "```"]
+        if out and "output" not in opts - {"output"}:
+            block += ["", "```text", out, "```"]
+        return "\n".join(block)
+    block = ["```console", "$ " + record["command"]]
+    if out and "quiet" not in opts:
+        block.append(out)
+    block.append("```")
+    return "\n".join(block)
+
+
+def render_file(run: Runner, spec: str) -> str:
+    path_text, _, options = spec.partition("|")
+    path = (run.work / path_text.strip()).resolve()
+    if not path.exists():
+        raise FileNotFoundError(path)
+    opts = {k.strip() for k in options.split(",") if k.strip()}
+    head = int(next((o.split("=")[1] for o in opts if o.startswith("head=")), 0) or 0)
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n").rstrip()
+    lines = text.splitlines()
+    if head and len(lines) > head:
+        lines = lines[:head] + [f"... ({len(lines) - head} more lines)"]
+    language = "csv" if path.suffix == ".csv" else "text"
+    return "\n".join([f"`{run.shown(path)}`", "", f"```{language}", *lines, "```"])
+
+
+def render_figure(run: Runner, spec: str) -> str:
+    name, _, caption = spec.partition("|")
+    name = name.strip()
+    path = run.figures / f"{name}.png"
+    if not path.exists():
+        raise FileNotFoundError(path)
+    caption = caption.strip() or run.values.get(f"figure_caption_{name}", name)
+    return f"![{caption}](figures/{name}.png)"
+
+
+def assemble(run: Runner, generated: Dict[str, str]) -> str:
+    order = sorted(CHAPTERS.glob("*.md"))
+    if not order:
+        raise FileNotFoundError(f"no chapters in {CHAPTERS}")
+    parts = []
+    for path in order:
+        parts.append(fill(path.read_text(encoding="utf-8"), run, generated).rstrip())
+    return "\n\n".join(parts) + "\n"
+
+
+def build_pdf(markdown: Path, work: Path, out_pdf: Path, metadata: Path) -> None:
+    argv = ["pandoc", str(metadata), str(markdown), "-o", str(out_pdf), "--pdf-engine=xelatex",
+            "--toc", "--toc-depth=2", "--number-sections", "--resource-path", str(work),
+            "-V", "linkcolor=blue", "--highlight-style=tango"]
+    proc = subprocess.run(argv, capture_output=True, text=True, cwd=str(work))
+    if proc.returncode != 0:
+        raise RuntimeError(f"pandoc failed:\n{proc.stdout}\n{proc.stderr}")
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--work", type=Path, default=HERE / "_build", help="build directory")
+    ap.add_argument("--alpha-syn", type=Path, default=None,
+                    help="a real alpha-synuclein cache for the gallery's second column")
+    ap.add_argument("--python", default=sys.executable, help="interpreter that runs the examples")
+    ap.add_argument("--no-pdf", action="store_true")
+    ap.add_argument("--keep", action="store_true", help="keep the previous build directory")
+    args = ap.parse_args(argv)
+
+    work: Path = args.work
+    if work.exists() and not args.keep:
+        shutil.rmtree(work)
+    work.mkdir(parents=True, exist_ok=True)
+
+    print("running the manual's examples...", flush=True)
+    run = Runner(work, args.python)
+    run_examples(run, args.alpha_syn)
+
+    print("generating the reference sections...", flush=True)
+    generated = {name: fn(run) for name, fn in GENERATED.items()}
+
+    print("assembling...", flush=True)
+    markdown = work / "manual.md"
+    text = assemble(run, generated)
+    for form in (str(work), str(work).replace("\\", "/"), str(work).replace("\\", "\\\\")):
+        if form in text:
+            raise RuntimeError(f"the manual still prints the build directory: {form}")
+    markdown.write_text(text, encoding="utf-8")
+    (work / "runs.json").write_text(json.dumps(run.records, indent=1), encoding="utf-8")
+
+    if not args.no_pdf:
+        print("rendering the PDF...", flush=True)
+        out_pdf = work / "CoAna_manual.pdf"
+        build_pdf(markdown, work, out_pdf, HERE / "metadata.yaml")
+        print("wrote", out_pdf)
+    print("wrote", markdown)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

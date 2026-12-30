@@ -1,0 +1,25 @@
+---
+title: "CoAna user manual"
+subtitle: "Coupled Analysis Framework for Quantifying Biomolecular Assembly and Condensation Dynamics"
+author: "Nguyen Truong Co"
+date: "Version 3.11.0"
+documentclass: article
+classoption: [11pt]
+geometry: [a4paper, margin=2.4cm]
+mainfont: "Arial"
+monofont: "Consolas"
+monofontoptions: ["Scale=0.82"]
+colorlinks: true
+linkcolor: NavyBlue
+urlcolor: NavyBlue
+toccolor: black
+header-includes:
+  - \usepackage{fvextra}
+  - \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,breakanywhere,commandchars=\\\{\}}
+  - \usepackage{microtype}
+  - \setlength{\emergencystretch}{3em}
+  - \usepackage{float}
+  - \floatplacement{figure}{H}
+  - \usepackage{graphicx}
+  - \setkeys{Gin}{width=\linewidth,keepaspectratio}
+---

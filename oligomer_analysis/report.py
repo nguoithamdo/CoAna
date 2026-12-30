@@ -59,18 +59,23 @@ __all__ = ["generate_html_report"]
 # Palette (colorblind-validated reference palette; light mode)
 # --------------------------------------------------------------------------- #
 
+from .plotting_common import PALETTE as _P
+
 _C = {
-    "blue": "#2a78d6",
-    "orange": "#eb6834",
-    "aqua": "#1baf7a",
-    "yellow": "#eda100",
-    "magenta": "#e87ba4",
-    "green": "#008300",
-    "violet": "#4a3aa7",
-    "red": "#e34948",
-    "ink": "#0b0b0b",
-    "ink2": "#52514e",
-    "muted": "#898781",
+    # The figures' colour-blind-safe palette, so a series in the report is the
+    # same colour as the same series in a figure of the paper.
+    "blue": _P["blue"],
+    "orange": _P["vermillion"],
+    "aqua": _P["bluish_green"],
+    "yellow": _P["yellow"],
+    "magenta": _P["reddish_purple"],
+    "green": _P["bluish_green"],
+    "violet": _P["reddish_purple"],
+    "red": _P["vermillion"],
+    "ink": _P["black"],
+    "ink2": _P["dark_grey"],
+    "muted": _P["grey"],
+    # page furniture, not data
     "grid": "#e1e0d9",
     "baseline": "#c3c2b7",
     "surface": "#fcfcfb",
@@ -216,7 +221,32 @@ def _fig_size_histogram(frames_clusters: List[List[frozenset]]) -> str:
     return _fig_b64(fig)
 
 
+def _column_edges(frames, calibration=None):
+    """Outer edges of the time columns, so a column is centred on its tick."""
+    x, _ = _time(frames, calibration)
+    x = np.asarray(x, dtype=float)
+    if x.size == 0:
+        return (0.0, 1.0)
+    step = float(np.min(np.diff(x))) if x.size > 1 else 1.0
+    return (float(x[0] - 0.5 * step), float(x[-1] + 0.5 * step))
+
+
+def _final_frame_title(cache, calibration=None) -> str:
+    """"Final frame (frame 46)", or "(23 ns)" when a time step was given."""
+    x, label = _time([int(cache.frames[-1])], calibration)
+    if label.startswith("Frame"):
+        return f"Final frame (frame {int(cache.frames[-1])})"
+    unit = label.split("(")[-1].rstrip(")")
+    return f"Final frame ({float(x[0]):g} {unit})"
+
+
 def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.ndarray, calibration=None) -> str:
+    if len(frames) == 0:
+        fig = _new_fig(height=3.6)
+        ax = fig.add_subplot(111)
+        ax.text(0.5, 0.5, "No frames in this cache", ha="center", va="center", transform=ax.transAxes)
+        _style_ax(ax)
+        return _fig_b64(fig)
     max_size = max(
         (len(c) for clusters in frames_clusters for c in clusters), default=1
     )
@@ -226,6 +256,7 @@ def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.nd
         for c in clusters:
             if len(c) >= 2:
                 occ[len(c) - 2, t] += 1
+    _edges = _column_edges(frames, calibration)
     fig = _new_fig(height=3.6)
     ax = fig.add_subplot(111)
     im = ax.imshow(
@@ -234,7 +265,7 @@ def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.nd
         origin="lower",
         cmap=_blues_cmap(),
         interpolation="nearest",
-        extent=(float(_time(frames, calibration)[0][0]), float(_time(frames, calibration)[0][-1]), 1.5, max_size + 0.5),
+        extent=(float(_edges[0]), float(_edges[1]), 1.5, max_size + 0.5),
     )
     cb = fig.colorbar(im, ax=ax, shrink=0.9)
     cb.set_label("Oligomers of this size", color=_C["ink2"], fontsize=9)
@@ -245,12 +276,12 @@ def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.nd
     return _fig_b64(fig)
 
 
-def _fig_contact_maps(cache: ContactCache) -> str:
+def _fig_contact_maps(cache: ContactCache, calibration=None) -> str:
     fig = _new_fig(height=4.2)
     mean_map = cache.cmaps.mean(axis=0)
     last_map = cache.cmaps[-1]
     for i, (mat, label) in enumerate(
-        [(mean_map, "Time-averaged contact map"), (last_map, f"Final frame (frame {int(cache.frames[-1])})")],
+        [(mean_map, "Time-averaged contact map"), (last_map, _final_frame_title(cache, calibration))],
         start=1,
     ):
         ax = fig.add_subplot(1, 2, i)
@@ -290,7 +321,7 @@ def _fig_lineage_classes(result: LineageTrackingResult) -> str:
             ha="center", va="bottom", color=_C["ink2"], fontsize=10,
         )
     ax.set_xticks(range(len(labels)))
-    ax.set_xticklabels([lab.replace("-", "-\n").replace("_", " ") for lab in labels], color=_C["ink2"])
+    ax.set_xticklabels([lab.replace("_", " ") for lab in labels], color=_C["ink2"])
     _style_ax(ax, xlabel="Lineage fate", ylabel="Lineages")
     return _fig_b64(fig)
 
@@ -315,7 +346,7 @@ def _lineage_package_figs(cache: ContactCache, result: LineageTrackingResult, ca
             out.append(
                 (
                     _fig_b64(fig),
-                    "Lineage graph: each node is one continuous oligomer episode; edges are "
+                    "Lineage graph: each horizontal line is one continuous oligomer episode, drawn at its mean size against time; the connectors are "
                     "split/merge events linking parents to children.",
                 )
             )
@@ -631,7 +662,7 @@ def generate_html_report(
     fig_clusters = _fig_cluster_panels(df_system, calibration)
     fig_hist = _fig_size_histogram(frames_clusters_full)
     fig_heat = _fig_size_time_heatmap(frames_clusters_full, cache.frames, calibration)
-    fig_cmaps = _fig_contact_maps(cache)
+    fig_cmaps = _fig_contact_maps(cache, calibration)
     fig_classes = _fig_lineage_classes(lineage_result) if lineage_result else None
     pkg_figs = (
         _lineage_package_figs(cache, lineage_result, calibration) if lineage_result else []

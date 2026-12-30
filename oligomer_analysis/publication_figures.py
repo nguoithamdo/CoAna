@@ -102,6 +102,8 @@ def figure_commitment_predictors(
     cal = resolve_plot_calibration(calibration)
     table = build_feature_table(cache, result, inter_thresh=inter_thresh, include_commitment=True)
     n = len(predictors)
+    if n == 0:
+        raise ValueError("predictors is empty: name at least one feature column to plot")
     ncols = 2 if n > 1 else 1
     nrows = int(np.ceil(n / ncols))
     fig, axes = new_figure(nrows, ncols, width="double" if ncols > 1 else "single",
@@ -121,7 +123,10 @@ def figure_commitment_predictors(
         ax.set_ylabel("Highest future commitment")
         ax.set_ylim(-0.03, 1.03)
         if annotate_correlation and ok.sum() >= 3:
-            ax.text(0.98, 0.04, f"$r_s$ = {_spearman(x[ok], y[ok]):.2f}, n = {int(ok.sum())}",
+            # A constant column has no rank correlation; say so rather than print "nan".
+            rs = _spearman(x[ok], y[ok])
+            shown = f"{rs:.2f}" if np.isfinite(rs) else "n/a"
+            ax.text(0.98, 0.04, f"$r_s$ = {shown}, n = {int(ok.sum())}",
                     transform=ax.transAxes, ha="right", va="bottom", fontsize=6)
     for ax in axes[n:]:
         ax.set_axis_off()
@@ -172,14 +177,18 @@ def figure_llps_coupling(
     dense_ts = dense_phase_fraction_timeseries(cache, calibration=calibration_dense)
     lineage_dense = lineage_dense_phase_table(cache, result, calibration=calibration_dense)
     class_map = {lin.lineage_id: lin.classification for lin in result.lineages}
-    lineage_dense["classification"] = lineage_dense["lineage_id"].map(class_map).fillna("uncertain")
+    if lineage_dense.empty:
+        # No lineage survived the filters, so there is nothing to classify.
+        lineage_dense = lineage_dense.assign(classification=[])
+    else:
+        lineage_dense["classification"] = lineage_dense["lineage_id"].map(class_map).fillna("uncertain")
 
-    fig, axes = new_figure(1, 2, width="double", height=2.5, figsize=figsize, calibration=cal)
+    fig, axes = new_figure(1, 2, width="double", height=2.8, figsize=figsize, calibration=cal)
     x, xlabel = time_axis(dense_ts["frame"].to_numpy(), cal)
     axes[0].plot(x, dense_ts["dense_fraction"], color=PALETTE["blue"], **series_style(len(x), cal))
     axes[0].set_xlabel(xlabel)
     axes[0].set_ylabel("Chains in dense cells (fraction)")
-    axes[0].set_ylim(0, 1.0)
+    axes[0].set_ylim(-0.02, 1.02)
     apply_frame_xlim(axes[0], cal)
 
     # Always all three classes, in a fixed order, so panels from different runs
@@ -194,21 +203,21 @@ def figure_llps_coupling(
         box_kw = dict(positions=positions, widths=0.5, showfliers=False,
                       medianprops=dict(color=PALETTE["black"], linewidth=1.0),
                       boxprops=dict(linewidth=0.6), whiskerprops=dict(linewidth=0.6), capprops=dict(linewidth=0.6))
+        tick_text = [f"{CLASS_NAMES[c]}\n(n = {len(d)})" for c, d in zip(order, data)]
         try:
-            ax.boxplot(data, tick_labels=[CLASS_NAMES[c] for c in order], **box_kw)
+            ax.boxplot(data, tick_labels=tick_text, **box_kw)
         except TypeError:
-            ax.boxplot(data, labels=[CLASS_NAMES[c] for c in order], **box_kw)
+            ax.boxplot(data, labels=tick_text, **box_kw)
         rng = np.random.default_rng(0)
         for pos, cls, values in zip(positions, order, data):
             if len(values):
                 jitter = rng.uniform(-0.12, 0.12, size=len(values))
                 ax.scatter(pos + jitter, values, s=5, alpha=0.6, linewidths=0, color=CLASS_COLORS[cls], zorder=3)
-            ax.text(pos, 1.02, f"n = {len(values)}", ha="center", va="bottom", fontsize=6,
-                    transform=ax.get_xaxis_transform())
+        ax.set_ylim(-0.02, 1.02)
     else:
         ax.set_axis_off()
         ax.text(0.5, 0.5, "No lineage dense-phase data", ha="center", va="center", transform=ax.transAxes, fontsize=7)
-    ax.set_ylabel("Members in dense cells (mean fraction)")
+    ax.set_ylabel("Members in dense cells (fraction)")
     ax.set_xlabel("Lineage fate")
     label_panels(axes)
     return fig, axes, dense_ts, lineage_dense
@@ -243,8 +252,10 @@ def figure_contact_hotspots(
     values = top["log2_enrichment_on_vs_off"].to_numpy(dtype=float)[::-1]
     colors = [PALETTE["bluish_green"] if v >= 0 else PALETTE["vermillion"] for v in values]
     ax.barh(np.arange(len(labels)), values, color=colors, height=0.75)
-    ax.set_yticks(np.arange(len(labels)))
-    ax.set_yticklabels(labels, fontsize=6)
+    # Beyond ~45 rows the 6 pt labels touch; show every k-th instead of a black band.
+    every = max(1, int(np.ceil(len(labels) / 45)))
+    ax.set_yticks(np.arange(0, len(labels), every))
+    ax.set_yticklabels(labels[::every], fontsize=6)
     ax.axvline(0.0, color=PALETTE["dark_grey"], linewidth=0.6)
     ax.set_xlabel("On/off-pathway enrichment ($\\log_2$)")
     ax.set_ylabel("Monomer pair")

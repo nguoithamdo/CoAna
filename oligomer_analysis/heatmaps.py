@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Optional, Tuple
 
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -109,12 +111,22 @@ def plot_pathway_presence_heatmap_safe(
         print("No pathways met the filter.")
         return None, None, None, [], []
 
+    # The column grid has to be regular, so that the axis is proportional to
+    # time, and it has to land on every observed frame, so that no observation
+    # is dropped. The greatest common divisor of the gaps is the only step that
+    # does both; the smallest gap does not when the frames are irregular.
     diffs = np.diff(observed)
-    step0 = int(diffs[diffs > 0].min()) if np.any(diffs > 0) else 1
-    grid = np.arange(int(observed[0]), int(observed[-1]) + step0, step0, dtype=np.int64)
-    if max_frames is not None and len(grid) > int(max_frames):
-        stride = int(np.ceil(len(grid) / int(max_frames)))
-        grid = grid[::stride]
+    positive = [int(d) for d in diffs if d > 0]
+    step0 = int(math.gcd(*positive)) if len(positive) > 1 else (positive[0] if positive else 1)
+    if max_frames is not None and int(max_frames) < 1:
+        raise ValueError(f"max_frames must be at least 1, got {max_frames}")
+    # Count the columns before building them: a run whose frames span millions of
+    # steps would otherwise allocate the dense grid and only then thin it.
+    n_grid = (int(observed[-1]) - int(observed[0])) // step0 + 1
+    stride = 1
+    if max_frames is not None and n_grid > int(max_frames):
+        stride = int(math.ceil(n_grid / int(max_frames)))
+    grid = np.arange(int(observed[0]), int(observed[-1]) + 1, step0 * stride, dtype=np.int64)
     heatmap_frames = [int(f) for f in grid]
 
     matrix = np.full((len(labels_to_plot), len(grid)), np.nan)
@@ -132,8 +144,11 @@ def plot_pathway_presence_heatmap_safe(
     x_edges, xlabel = time_axis([grid[0] - 0.5 * col_step, grid[-1] + 0.5 * col_step], cal)
     n_rows = len(labels_to_plot)
     with coana_style():
-        size = figsize if figsize is not None else (7.0, float(np.clip(1.4 + 0.11 * n_rows, 2.4, 9.0)))
-        fig, ax = new_figure(figsize=size, dpi=dpi)
+        height = float(np.clip(1.4 + 0.11 * n_rows, 2.4, 9.0))
+        if figsize is not None:
+            fig, ax = new_figure(figsize=figsize, dpi=dpi)
+        else:
+            fig, ax = new_figure(width=cal.figure_width or "double", height=height, dpi=dpi, calibration=cal)
         masked = np.ma.masked_invalid(matrix)
         im = ax.imshow(masked, aspect="auto", origin="lower", interpolation="nearest", resample=False,
                        extent=(x_edges[0], x_edges[1], -0.5, n_rows - 0.5), cmap="viridis")

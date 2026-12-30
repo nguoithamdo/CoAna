@@ -85,3 +85,6 @@ desktop.ini
 slurm-*.out
 *.sbatch.log
 core.*
+
+# the manual is generated
+docs/manual/_build/

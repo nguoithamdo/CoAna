@@ -142,14 +142,17 @@ def test_style_does_not_leak_into_the_users_settings():
 
 
 def test_style_can_be_switched_off():
+    """set_plot_style(False) must leave the user's own settings alone."""
     set_plot_style(False)
     try:
-        with coana_style():
-            assert plt.rcParams["font.size"] != 8.0 or style_rc()["font.size"] == plt.rcParams["font.size"]
+        with matplotlib.rc_context({"font.size": 14.0}):
+            with coana_style():
+                assert plt.rcParams["font.size"] == 14.0
     finally:
         set_plot_style(True)
-    with coana_style():
-        assert plt.rcParams["font.size"] == 8.0
+    with matplotlib.rc_context({"font.size": 14.0}):
+        with coana_style():
+            assert plt.rcParams["font.size"] == 8.0
 
 
 def test_style_embeds_editable_fonts_in_vector_output():
@@ -469,6 +472,28 @@ def test_pathway_presence_heatmap(run, cal):
     plt.close(fig)
 
 
+def test_pathway_heatmap_keeps_every_observation_on_an_irregular_grid():
+    """A grid built from the smallest gap would drop frames 3 and 5 of [0, 3, 5]."""
+    import pandas as pd
+
+    df = pd.DataFrame({"label": ["oli0"] * 3, "ordinal": ["1"] * 3, "frame": [0, 3, 5], "size": [2, 4, 6]})
+    fig, ax, matrix, labels, frames = heatmaps.plot_pathway_presence_heatmap_safe(
+        df, None, min_duration=1, show=False, label_column="ordinal")
+    assert frames == [0, 1, 2, 3, 4, 5]
+    present = matrix[0][np.isfinite(matrix[0])]
+    assert sorted(present.tolist()) == [2.0, 4.0, 6.0]
+    plt.close(fig)
+
+
+def test_pathway_heatmap_refuses_a_zero_frame_budget():
+    import pandas as pd
+
+    df = pd.DataFrame({"label": ["oli0"] * 2, "ordinal": ["1"] * 2, "frame": [0, 1], "size": [2, 3]})
+    with pytest.raises(ValueError):
+        heatmaps.plot_pathway_presence_heatmap_safe(df, None, min_duration=1, show=False, max_frames=0,
+                                                    label_column="ordinal")
+
+
 def test_pathway_presence_heatmap_survives_no_data():
     out = heatmaps.plot_pathway_presence_heatmap_safe(None, None, show=False)
     assert out[0] is None
@@ -498,7 +523,9 @@ def test_llps_coupling(run, cal):
     fig, axes, ts, table = publication_figures.figure_llps_coupling(cache, result, calibration=cal)
     _check(fig)
     assert axes[0].get_xlabel() == "Time (ns)"
-    assert [t.get_text() for t in axes[1].get_xticklabels()] == ["On-pathway", "Off-pathway", "Uncertain"]
+    ticks = [t.get_text() for t in axes[1].get_xticklabels()]
+    assert [t.split("\n")[0] for t in ticks] == ["On-pathway", "Off-pathway", "Uncertain"]
+    assert all("n = " in t for t in ticks)   # the count belongs to the class it describes
     assert len(ts) == len(cache.frames)
     plt.close(fig)
 
@@ -527,20 +554,40 @@ def test_overview_aliases(run, cal):
 # the HTML report
 # --------------------------------------------------------------------------- #
 
-def test_report_figures_use_the_time_axis_and_the_shared_colours(run, tmp_path):
+def test_report_figures_use_the_time_axis_and_the_shared_colours(run, tmp_path, monkeypatch):
+    """Every figure in the report must honour the time step and the palette."""
     import base64
     import re
 
-    from oligomer_analysis.report import generate_html_report
+    from oligomer_analysis import report
+    from oligomer_analysis.plotting_common import PALETTE
 
+    seen = []
+    original = report._fig_b64
+
+    def spy(fig, *a, **kw):
+        seen.append(fig)
+        return original(fig, *a, **kw)
+
+    monkeypatch.setattr(report, "_fig_b64", spy)
     cache, _, _ = run
     out = tmp_path / "r.html"
-    generate_html_report(cache, str(out), inter_thresh=1, include_lineage=True, verbose=False,
-                         calibration=PlotCalibration(time_per_frame=0.5, time_unit="ns"))
+    report.generate_html_report(cache, str(out), inter_thresh=1, include_lineage=True, verbose=False,
+                                calibration=PlotCalibration(time_per_frame=0.5, time_unit="ns"))
     html = out.read_text(encoding="utf-8")
     images = re.findall(r"data:image/png;base64,([A-Za-z0-9+/=]+)", html)
-    assert len(images) >= 5
+    assert len(images) >= 10, "the lineage figures are missing from the report"
     assert all(base64.b64decode(img)[:4] == b"\x89PNG" for img in images)
+
+    time_axes = [ax for fig in seen for ax in fig.axes if ax.get_xlabel().startswith("Time")]
+    assert len(time_axes) >= 4, [ax.get_xlabel() for fig in seen for ax in fig.axes]
+    assert not any(ax.get_xlabel() == "Frame" for fig in seen for ax in fig.axes)
+
+    house = {c.lower() for c in PALETTE.values()}
+    drawn = {ln.get_color().lower() for fig in seen for ax in fig.axes for ln in ax.lines
+             if isinstance(ln.get_color(), str)}
+    assert drawn, "no line series found in the report figures"
+    assert drawn <= house | {"none"}, drawn - house
 
 
 def test_report_rejects_a_bad_time_step(tmp_path):
@@ -551,3 +598,208 @@ def test_report_rejects_a_bad_time_step(tmp_path):
                  "--time-per-frame", "0", "-q"])
     assert code == 2
     assert not (tmp_path / "r.html").exists()
+
+
+# --------------------------------------------------------------------------- #
+# the faults the 3.11 review found, each with the input that showed it
+# --------------------------------------------------------------------------- #
+
+def test_transition_probabilities_count_every_successor():
+    """A rare transition must not become the only thing a size ever does.
+
+    The drawing leaves out dissolution, monomers and sizes above the cap, so the
+    probabilities have to be normalised over all of them, not over the block.
+    """
+    from oligomer_analysis.monitor import _transition_prob_matrix
+
+    T = np.zeros((4, 4))
+    T[2, 0] = 99.0     # 99 of 100 steps from a dimer end in dissolution
+    T[2, 3] = 1.0
+    T[3, 3] = 10.0
+    G = monitor.draw_transition_graph_from_prob(T, thr=0.0, min_size=2, show=False)
+    plt.close("all")
+    assert G.edges[(2, 3)]["weight"] == pytest.approx(0.01)
+    # the same answer when the caller normalises first
+    G2 = monitor.draw_transition_graph_from_prob(_transition_prob_matrix(T, "row"), thr=0.0, min_size=2,
+                                                 show=False)
+    plt.close("all")
+    assert G2.edges[(2, 3)]["weight"] == pytest.approx(0.01)
+    assert G.nodes[2]["label"] == "2"       # the attribute 3.10 wrote is still there
+
+
+def test_node_areas_refuse_a_matrix_that_cannot_say_how_often_a_size_occurred():
+    from oligomer_analysis.monitor import _transition_prob_matrix
+
+    T = np.zeros((5, 5))
+    T[2, 2] = 10000.0; T[2, 3] = 100.0; T[3, 3] = 1.0; T[3, 4] = 1.0; T[4, 4] = 1.0
+    counts = monitor.draw_transition_graph_from_prob(T, thr=0.0, min_size=2, show=False)
+    plt.close("all")
+    areas = {n: d["size"] for n, d in counts.nodes(data=True)}
+    assert areas[2] > areas[3] > areas[4]    # the common size is the big node
+    with pytest.warns(UserWarning, match="row-normalised"):
+        probs = monitor.draw_transition_graph_from_prob(_transition_prob_matrix(T, "row"), thr=0.0,
+                                                        min_size=2, show=False)
+    plt.close("all")
+    equal = {d["size"] for _, d in probs.nodes(data=True)}
+    assert len(equal) == 1, "a row-normalised matrix must not pretend to know the occupancy"
+
+
+def test_a_strided_cache_keeps_its_physical_time(run):
+    """dur counts analysed frames; the axis counts trajectory frames."""
+    cache, _, finished = run                      # frames 0, 2, 4, ... (stride 2)
+    label = max(finished, key=lambda p: p.duration).label
+    cal = PlotCalibration(time_per_frame=0.5, time_unit="ns")
+    fig, ax, _ = monitor.plot_oligomer_panel(cache, finished, label, 1, inter_thresh=1, show=False,
+                                             calibration=cal)
+    spans = [np.asarray(ln.get_xdata()) for ln in ax.lines if len(ln.get_xdata())]
+    width = max(x.max() for x in spans) - min(x.min() for x in spans)
+    stated = [t.get_text() for t in ax.texts if "lifetime" in t.get_text()]
+    assert stated, "panel 1 states the lifetime"
+    quoted = float(stated[0].split()[1])
+    assert quoted == pytest.approx(width, abs=0.51), (quoted, width)
+    plt.close(fig)
+
+    fig, ax, _ = monitor.plot_oligomer_panel(cache, finished, label, 8, inter_thresh=1, show=False,
+                                             calibration=cal)
+    lags = [np.asarray(ln.get_xdata()) for ln in ax.lines if len(ln.get_xdata()) > 1]
+    if lags:   # the MSD panel needs centres, which the fixture has
+        assert max(x.max() for x in lags) > 0.5 * width
+    plt.close(fig)
+
+
+def test_no_marker_sits_after_the_last_frame(run):
+    """The point that closes a staircase is not an observation."""
+    _, result, _ = run
+    fig, ax = lineage_plots.plot_lineage_fate(result, calibration=PlotCalibration(marker_size=3.0))
+    for line in ax.lines:
+        if line.get_marker() not in ("", "None", None) and len(line.get_xdata()) > 2:
+            assert line.get_markevery() is not None, "the closing point would be drawn as data"
+    plt.close(fig)
+
+
+def test_contact_limits_the_caller_asked_for_are_kept(run):
+    cache, result, _ = run
+    fig, axes, _ = lineage_plots.plot_whole_system_background(
+        cache, result, calibration=PlotCalibration(contact_ylim=(5, 50)))
+    assert any(tuple(ax.get_ylim()) == (5.0, 50.0) for ax in axes.flat)
+    plt.close(fig)
+    import warnings as _w
+
+    with _w.catch_warnings(record=True) as caught:
+        _w.simplefilter("always")
+        fig, _, _ = lineage_plots.plot_whole_system_background(
+            cache, result, calibration=PlotCalibration(contact_scale="log"))
+        assert not [c for c in caught if "non-positive ylim" in str(c.message)]
+        plt.close(fig)
+
+
+def test_a_single_size_still_gets_integer_ticks():
+    T = np.zeros((3, 3))
+    T[2, 2] = 5.0
+    monitor.plot_size_transition_matrix(T, min_size=2, show=False)
+    fig = plt.gcf()
+    fig.canvas.draw()
+    assert all(float(t).is_integer() for t in fig.axes[0].get_xticks())
+    plt.close("all")
+    fig = monitor.network_plot_global(T, min_size=2, show=False)
+    fig.canvas.draw()
+    assert all(float(t).is_integer() for t in fig.axes[0].get_xticks())
+    plt.close(fig)
+
+
+def test_an_infinite_entry_does_not_break_the_colour_scale():
+    T = np.array([[0.0, 0.0, 0.0], [0.0, 1.0, np.inf], [0.0, 2.0, 3.0]])
+    monitor.plot_size_transition_matrix(T, show=False)   # must not raise
+    plt.close("all")
+
+
+def test_a_cell_that_happened_once_differs_from_one_that_never_did():
+    T = np.zeros((5, 5))
+    T[2, 3] = 1.0
+    T[3, 3] = 100.0
+    monitor.plot_size_transition_matrix(T, show=False)
+    fig = plt.gcf()
+    image = fig.axes[0].get_images()[0]
+    assert np.ma.getmaskarray(image.get_array()).any(), "zero cells must be masked, not pale"
+    assert "never observed" in fig.axes[-1].get_ylabel()
+    plt.close("all")
+
+
+def test_long_arcs_stay_inside_the_panel():
+    """arc3 bends in display pixels, so the curvature has to follow the axes."""
+    T = np.zeros((101, 101))
+    T[2, 100] = 5.0
+    T[100, 2] = 5.0
+    fig = monitor.network_plot_global(T, min_size=2, calibration=PlotCalibration(figure_width="double"),
+                                      show=False)
+    fig.canvas.draw()
+    ax = fig.axes[0]
+    box = ax.get_window_extent()
+    tops = []
+    for patch in ax.patches:
+        extents = patch.get_path().get_extents(patch.get_transform())
+        tops += [extents.y0, extents.y1]
+    assert tops, "the arcs were not drawn"
+    assert min(tops) >= box.y0 - 1 and max(tops) <= box.y1 + 1, (min(tops), max(tops), box.y0, box.y1)
+    plt.close(fig)
+
+
+def test_a_correlation_that_does_not_exist_is_not_printed_as_a_number(run):
+    cache, _, _ = run
+    from oligomer_analysis.models import TargetStateConfig
+
+    import oligomer_analysis as oa
+
+    unreachable = oa.build_lineages_from_cache(
+        cache, inter_thresh=1, cluster_min_size=2,
+        target_config=TargetStateConfig(min_size=500, min_duration=5))
+    fig, axes, _ = publication_figures.figure_commitment_predictors(
+        cache, unreachable, inter_thresh=1, predictors=("mean_contact_density", "mean_rg"))
+    printed = [t.get_text() for ax in axes for t in ax.texts]
+    assert printed and all("nan" not in t for t in printed), printed
+    plt.close(fig)
+
+
+def test_save_figure_keeps_a_dotted_stem(tmp_path):
+    fig, ax = new_figure()
+    ax.plot([0, 1], [0, 1])
+    written = save_figure(fig, tmp_path / "fig_v3.11", formats=("png",))
+    assert written[0].name == "fig_v3.11.png"
+    plt.close(fig)
+
+
+def test_the_interactive_page_checks_its_time_step(run):
+    from oligomer_analysis import interactive
+
+    _, result, _ = run
+    for bad in (-5.0, 0.0, float("nan")):
+        with pytest.raises(ValueError):
+            interactive.plot_lineage_temporal_network(result, calibration=PlotCalibration(time_per_frame=bad))
+
+
+def test_one_panel_refuses_an_empty_pathway(run):
+    cache, _, finished = run
+
+    class Empty:
+        label = "empty"
+        duration = 0
+        start_idx = 0
+        frames = np.array([], dtype=int)
+        sizes = np.array([], dtype=int)
+
+    with pytest.raises(ValueError):
+        monitor.plot_oligomer_panel(cache, list(finished) + [Empty()], "empty", 1, inter_thresh=1, show=False)
+
+
+def test_predictors_cannot_be_empty(run):
+    cache, result, _ = run
+    with pytest.raises(ValueError):
+        publication_figures.figure_commitment_predictors(cache, result, inter_thresh=1, predictors=())
+
+
+def test_the_style_helpers_are_importable_from_the_package():
+    import oligomer_analysis as oa
+
+    for name in ("PALETTE", "CLASS_COLORS", "coana_style", "new_figure", "save_figure", "audit_figure",
+                 "figure_size", "time_axis", "set_plot_style", "column_docs"):
+        assert hasattr(oa, name), name
