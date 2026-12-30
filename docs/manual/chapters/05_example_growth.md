@@ -10,7 +10,7 @@ $ coana precompute --traj data/demo_growth.gro --frames all --cutoff 6.5 \
       --atoms-per-monomer 8 --n-monomers 16 -o out/growth.npz
 ```
 
-`--segment-mode atom_blocks` with `--atoms-per-monomer 8 --n-monomers 16` says that the first 8 beads are chain 0, the next 8 chain 1, and so on. A system with chains of different lengths uses `--species` instead (chapter 6). `--intra-exclude 0` counts every residue pair inside a chain (the option drops intra-chain pairs closer than N in sequence, and the demo's chains are short), which is what you want when the question is about chains touching each other.
+`--segment-mode atom_blocks` with `--atoms-per-monomer 8 --n-monomers 16` says that the first 8 beads are chain 0, the next 8 chain 1, and so on. A system with chains of different lengths uses `--species` instead (chapter 6). `--intra-exclude 0` keeps every residue pair inside a chain in the intra-chain count. The option never touches contacts *between* chains, which is what the analyses use; it only decides which pairs inside one chain are counted in `nintra`, and a larger value is the usual choice when that number is of interest.
 
 Stage A writes two files: the cache, and a `*_contact_stats.csv` with per-frame contact counts. The cache is what every later command reads.
 
@@ -36,7 +36,7 @@ The table written by `-o` has one row per lineage:
 
 {{file: out/lineages.csv}}
 
-`contribution_score` is the largest fraction of a target oligomer that came from this lineage. The productive lineage contributed all of it; the dissolving dimer contributed none.
+`contribution_score` is the largest fraction of one of the lineage's own oligomers that is later found together inside a target oligomer. The productive lineage reached the target itself and scores 1; the dissolving dimer never joins it and scores 0.
 
 ## Per-oligomer records
 

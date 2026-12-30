@@ -61,7 +61,7 @@ Node area comes from how often each size occurred, so the common sizes are the l
 
 {{figure: dashboard}}
 
-Size, internal contacts, compactness, mobility, the free energy of the sizes it visited, and its contact network at the start, the middle and the end. Use it for the assembly a paper is about, and to check that a lineage really is what a summary table says it is.
+Size, internal contacts, compactness, mobility, the free energy of the sizes it visited, and its contact network in its first frame, in its largest frame and in its last. Use it for the assembly a paper is about, and to check that a lineage really is what a summary table says it is.
 
 {{figure: small_world}}
 
@@ -85,7 +85,7 @@ Do early features predict the fate? Each point is one segment, and each panel is
 
 {{figure: llps}}
 
-The dense-phase fraction over time, and beside it the contribution of each fate class. All three classes are always drawn, even when a class is empty, so two runs can be compared panel by panel.
+The dense-phase fraction over time, and beside it, for each fate class, how much of its lineages sat in dense cells (`mean_dense_fraction_of_members`). That is a measure of where those lineages were, not of what they contributed. All three classes are always drawn, even when one is empty, so two runs can be compared panel by panel.
 
 {{figure: hotspots}}
 

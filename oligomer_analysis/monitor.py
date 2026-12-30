@@ -359,9 +359,19 @@ def _row_normalised(P: np.ndarray) -> bool:
     block sums to less than one whenever the size can also dissolve, fall to a
     monomer or grow past the drawn cap.
     """
-    rows = np.asarray(P, dtype=float).sum(axis=1)
+    A = np.asarray(P, dtype=float)
+    rows = A.sum(axis=1)
     live = rows[np.isfinite(rows) & (rows > 0)]
-    return bool(live.size >= 2) and bool(np.allclose(live, 1.0, atol=1e-6))
+    if live.size < 2 or not np.allclose(live, 1.0, atol=1e-6):
+        return False
+    # Counts of one look exactly like probabilities of one. A matrix of whole
+    # numbers whose live rows hold a single entry each is a sparse count
+    # matrix, so say nothing: warning about it would train the reader to
+    # ignore the warning in the case that matters.
+    finite = A[np.isfinite(A)]
+    whole = bool(np.all(finite == np.round(finite)))
+    widest = int(np.max((A > 0).sum(axis=1))) if A.size else 0
+    return not (whole and widest <= 1)
 
 
 def _node_mass(full: np.ndarray, labels: np.ndarray, mode: str) -> np.ndarray:

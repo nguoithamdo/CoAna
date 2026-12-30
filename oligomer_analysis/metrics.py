@@ -433,7 +433,13 @@ def msd_pathway_peak_members(cache: ContactCache, pathway: Pathway, max_lag: int
 
 
 def build_contact_graph_snapshot(members: Sequence[int], cmap: np.ndarray, inter_thresh: int):
-    """Build an undirected segment graph for one snapshot."""
+    """Build an undirected segment graph for one snapshot.
+
+    Each edge carries ``weight``, the number of residue-residue contacts
+    holding that pair of chains together. The small-world measures count edges
+    rather than weigh them and are unchanged by it, but a drawing can then make
+    edge width mean the same thing as in the weighted contact graph.
+    """
     import networkx as nx
 
     members = sorted(list(members))
@@ -443,8 +449,9 @@ def build_contact_graph_snapshot(members: Sequence[int], cmap: np.ndarray, inter
         for j in range(i + 1, len(members)):
             a = members[i]
             b = members[j]
-            if cmap[a, b] >= inter_thresh:
-                G.add_edge(a, b)
+            n = float(cmap[a, b])
+            if n >= inter_thresh:
+                G.add_edge(a, b, weight=n)
     return G
 
 

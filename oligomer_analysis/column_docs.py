@@ -16,30 +16,63 @@ columns the commands really write.
 """
 from __future__ import annotations
 
+import re
 from typing import Dict, List
 
 #: Suffixes shared by many columns, applied when a name has no entry of its own.
+#: Families whose members carry ``_lo``/``_hi`` confidence bounds. A suffix is
+#: only read as a bound inside one of these: ``resid_lo`` is the first residue
+#: of a region, not the lower end of a confidence interval for a residue.
+_BOUNDED = ("rate_", "cif_", "cumhaz_")
+
+#: ``compare --group-by`` adds these to every metric it averages over runs.
+_GROUP_STATS = {
+    "mean": "mean of {stem} over the runs of the group",
+    "sd": "standard deviation of {stem} over those runs",
+    "sem": "standard error of that mean, `sd / sqrt(n)`",
+    "n": "how many runs had a finite {stem}",
+}
+
 _SUFFIXES = (
-    ("_lo", "lower end of the confidence interval for {stem}"),
-    ("_hi", "upper end of the confidence interval for {stem}"),
     ("_se", "standard error of {stem}"),
 )
 
-#: Prefixes of generated column families (one column per event type or species).
-_PREFIXES = (
-    ("events_", "how many {rest} ends happened at this time"),
-    ("cif_", "cumulative incidence of {rest}: the fraction of oligomers that have ended "
-             "this way by this time, with the competing ends accounted for"),
-    ("cumhaz_", "Nelson-Aalen cumulative hazard for {rest} ends"),
-    ("rate_", "rate of {rest} per oligomer per unit of time, from the exposure of this size"),
-    ("n_", "number of {rest}"),
-    ("mean_", "mean of {rest} over the frames of the record"),
-    ("frac_", "fraction of {rest}"),
-    ("K_", "partition coefficient of species {rest}: its mole fraction inside the largest assembly "
-           "over its mole fraction in the box, so 1 means no preference"),
-    ("bound_fraction_", "fraction of the chains of species {rest} that are bound"),
-    ("largest_", "chains of species {rest} in the largest oligomer of the frame"),
-    ("contacts_", "residue contacts between chains of species {rest}"),
+#: Ordered patterns, tried after the literal names. ``{rest}`` is what the
+#: pattern captured, with underscores turned into spaces. The species families
+#: are patterns rather than entries because a species is named by the user:
+#: ``K_aSyn`` has to work as well as ``K_A``.
+_PATTERNS = (
+    (r"^events_(?P<rest>[a-z_]+)$", "how many {rest} ends happened at this time"),
+    (r"^cif_(?P<rest>[a-z_]+)$", "cumulative incidence of {rest}: the fraction of oligomers that have "
+                                "ended this way by this time, with the competing ends accounted for"),
+    (r"^cumhaz_(?P<rest>[a-z_]+)$", "Nelson-Aalen cumulative hazard for {rest} ends"),
+    (r"^rate_(?P<rest>[a-z_]+)$", "rate of {rest} per oligomer per unit of time, from the exposure of "
+                                 "this size"),
+    (r"^K_(?P<rest>[A-Za-z0-9]+)$", "partition coefficient of species {rest}: its mole fraction inside "
+                                    "the largest assembly over its mole fraction in the box, so 1 means "
+                                    "no preference"),
+    (r"^K_(?P<rest>[A-Za-z0-9]+)_sd$", "standard deviation of the partition coefficient of species "
+                                       "{rest} over the frames measured"),
+    (r"^K_(?P<rest>[A-Za-z0-9]+)_host_ranked$", "the partition coefficient of species {rest} with the "
+                                                "assembly chosen by the majority species alone"),
+    (r"^x_(?P<rest>[A-Za-z0-9]+)$", "mole fraction of species {rest} inside the chosen assembly"),
+    (r"^bound_fraction_(?P<rest>[A-Za-z0-9]+)$", "fraction of the chains of species {rest} that are "
+                                                 "bound to at least one other chain"),
+    (r"^largest_(?P<rest>[A-Za-z0-9]+)$", "chains of species {rest} in the largest oligomer of the frame"),
+    (r"^contacts_(?P<a>[A-Za-z0-9]+)_(?P<b>[A-Za-z0-9]+)$", "residue contacts between a chain of species "
+                                                            "{a} and a chain of species {b} in this frame"),
+    (r"^n_pure_(?P<rest>[A-Za-z0-9]+)_clusters$", "oligomers made of species {rest} alone"),
+    (r"^n_(?P<rest>[A-Za-z0-9]+)_in_hetero$", "chains of species {rest} sitting in oligomers that hold "
+                                              "more than one species"),
+    (r"^n_(?P<rest>[A-Za-z0-9]+)_at_birth$", "chains of species {rest} in the root when it was born"),
+    (r"^n_free_(?P<rest>[A-Za-z0-9]+)$", "chains of species {rest} in contact with no other chain"),
+    (r"^n_bound_(?P<rest>[A-Za-z0-9]+)$", "chains of species {rest} in contact with at least one other"),
+    (r"^peak_(?P<rest>[A-Za-z0-9]+)$", "the most chains of species {rest} the lineage ever held at once"),
+    (r"^n_(?P<rest>[A-Za-z0-9]+)$", "chains of species {rest} in the lineage, or the number of {rest} "
+                                    "where {rest} is not a species"),
+    (r"^(?P<rest>[a-z_]+)_fraction$", "the share of this record's contacts that are {rest} contacts"),
+    (r"^mean_(?P<rest>[a-z_]+)$", "mean of {rest} over the records this table summarises"),
+    (r"^frac_(?P<rest>[a-z_]+)$", "fraction of {rest}"),
 )
 
 DESCRIPTIONS: Dict[str, str] = {
@@ -53,7 +86,8 @@ DESCRIPTIONS: Dict[str, str] = {
     "root_id": "identifier of the root: a cluster of the first analysed frame, or a later birth.",
     "representative_segment_id": "the segment that stands for the lineage: the longest-lived one, "
                                  "and among equals the largest.",
-    "label": "name of the tracked oligomer in the legacy tracker's numbering.",
+    "label": "in a tracker table, the name of the oligomer in the legacy numbering; in `compare.csv`, "
+             "the name of the run.",
     "group": "the group this row belongs to, from `--by` (all rows together when no grouping was asked).",
     "species": "species name, as given to `precompute --species`.",
     "path": "path of the cache the row was computed from.",
@@ -93,7 +127,8 @@ DESCRIPTIONS: Dict[str, str] = {
     "n_segments": "number of segments in the lineage.",
     "total_segment_duration": "the lineage's segment lifetimes added together, in analysed frames; segments that coexisted are counted once each, so this can exceed the lineage's own duration.",
     "n_events": "number of events on the lineage.",
-    "n_chains": "chains of the species in the whole box.",
+    "n_chains": "chains in the whole box: of the species in a per-species table, of every species "
+                "together in `compare.csv`.",
 
     # --- events and censoring ------------------------------------------------- #
     "start_event": "what started the segment: a birth, or the event that produced it.",
@@ -108,7 +143,8 @@ DESCRIPTIONS: Dict[str, str] = {
     "at_risk": "how many oligomers were still being followed just before this time.",
 
     # --- fates ----------------------------------------------------------------- #
-    "classification": "fate of the lineage: on-pathway, off-pathway or uncertain.",
+    "classification": "in a lineage table, the fate: on-pathway, off-pathway or uncertain. In "
+                      "`mechanism.csv` it is the role of the guest's visit instead.",
     "class_label": "the fate as it is printed and drawn.",
     "target_reached": "whether any segment of the lineage satisfied the target-state rule.",
     "reaches_target": "whether this root reached the target at all.",
@@ -140,8 +176,10 @@ DESCRIPTIONS: Dict[str, str] = {
     "born_in_first_frame": "the root was already there in the first analysed frame, so nothing is known "
                            "about how it formed.",
     "birth_frame": "trajectory frame in which the root appeared.",
-    "frames_to_target": "analysed frames from the root's first frame to the frame in which its descendants "
-                        "first reached the target size; empty when it never did.",
+    "frames_to_target": "analysed frames from the root's first frame to the *start* of the first "
+                        "segment of its descendants that satisfies the target rule; empty when none "
+                        "does. That segment may have been smaller than the target when it began, so "
+                        "this can be shorter than the time to the target size.",
     "forward_max_size": "largest size reached by anything descended from this root.",
     "forward_end_idx": "analysed-frame index at which its last descendant ended.",
     "forward_span": "analysed frames from the root's first frame to that end.",
@@ -171,9 +209,11 @@ DESCRIPTIONS: Dict[str, str] = {
     "largest_cluster_sem": "standard error of that late mean, corrected for autocorrelation.",
     "ninter_late": "mean inter-chain contacts over the same late window.",
     "bound_fraction_late": "mean fraction of chains bound over the late window.",
-    "on_fraction": "fraction of the run's roots whose line is on-pathway.",
-    "on_fraction_pure": "the same fraction among roots of a single species.",
-    "on_fraction_hetero": "the same among roots that already held more than one species.",
+    "on_fraction": "fraction of the run's *lineages* that are on-pathway. The directed-fate table "
+                   "printed by `coana lineage` reports a fraction of roots under the same name, and "
+                   "the two differ: five of six roots can share one of two lineages.",
+    "on_fraction_pure": "the same fraction among lineages that hold a single species.",
+    "on_fraction_hetero": "the same among lineages that hold more than one.",
     "hetero_lineage_fraction": "fraction of lineages that hold more than one species.",
     "lineage_min_duration": "the `--lineage-min-duration` the comparison was run with.",
     "lineage_warnings": "warnings the lineage build raised for this run, joined by semicolons.",
@@ -186,9 +226,12 @@ DESCRIPTIONS: Dict[str, str] = {
                               "n(n-1)/2), averaged over the frames of the record.",
     "initial_weighted_contacts": "residue-residue contacts per chain pair in the first frame of the record.",
     "final_weighted_contacts": "the same in the last frame.",
-    "contact_persistence": "of the frames in which two chains were both in the oligomer, the fraction in "
-                           "which they were in contact, averaged over its pairs.",
-    "exchange_fraction": "fraction of the oligomer's chains that were replaced during its life.",
+    "contact_persistence": "of the frames in which two chains were both in the oligomer, the fraction "
+                           "in which they were in contact, averaged over the pairs that touched at "
+                           "least once. Pairs that shared the oligomer but never touched are left out.",
+    "exchange_fraction": "how far the final set of chains is from the first, as a Jaccard distance: "
+                         "`1 - shared / union`. Growth alone moves it too, so a dimer that grows into "
+                         "a tetramer scores 0.5 with nothing exchanged.",
     "mean_rg": "mean radius of gyration of the oligomer, in angstrom.",
     "initial_rg": "radius of gyration in the first frame, in angstrom.",
     "final_rg": "radius of gyration in the last frame, in angstrom.",
@@ -231,13 +274,70 @@ DESCRIPTIONS: Dict[str, str] = {
     "largest_size": "chains in the largest oligomer of the frame.",
     "largest_score": "the value by which that largest oligomer was chosen (its size, or the count of the "
                      "species named by `--size-species`).",
-    "largest_A": "chains of species A in that largest oligomer (one column per species).",
-    "largest_B": "chains of species B in it.",
-    "n_pure_A_clusters": "oligomers made of species A alone (one column per species).",
-    "n_A_in_hetero": "chains of species A sitting in oligomers that hold more than one species.",
-    "contacts_A_A": "residue contacts between two chains of species A in this frame.",
-    "contacts_A_B": "residue contacts between a chain of A and a chain of B.",
-    "contacts_B_B": "residue contacts between two chains of species B.",
+
+    # --- comparing runs, continued ------------------------------------------- #
+    "n_runs": "runs pooled into this group.",
+    "runs": "their names, as `compare` read them from the caches.",
+    "mixed_columns": "columns in which the pooled runs differ although they were averaged together. "
+                     "When this is not empty the group's mean describes none of the conditions, and "
+                     "the command says so.",
+    "error": "what went wrong for this run, with `--skip-errors`; empty when it was read.",
+    "n_on_pathway": "lineages classed on-pathway.",
+    "n_off_pathway": "lineages classed off-pathway.",
+    "n_lineages": "lineages the run produced after the duration filter.",
+
+    # --- per-size event counts ------------------------------------------------ #
+    "n_grow": "steps at this size in which the oligomer gained chains.",
+    "n_shrink": "steps in which it lost chains but survived.",
+    "n_merge": "ends by merging into another oligomer.",
+    "n_split": "ends by splitting apart.",
+    "n_split_merge": "ends in which chains were exchanged both ways at once.",
+    "n_death": "ends by dissolving into free chains.",
+    "n_rearrangement": "ends where the chain set changed without a clean merge or split.",
+
+    # --- per-species, per frame ------------------------------------------------ #
+    "resid_lo": "first residue of the region, counted from 1 along the chain.",
+    "resid_hi": "its last residue, inclusive.",
+    "n_residues": "residues in the region, `resid_hi - resid_lo + 1`.",
+
+    # --- state-transition network (`coana export`) --------------------------- #
+    "source": "the state the step started in: an oligomer size, or a composition "
+              "(`--composition-states`).",
+    "target": "the state it ended in. `solution` holds chains that are free, and the fragments of a "
+              "split that were not followed.",
+    "count": "how many steps of this kind were seen.",
+    "probability": "`count` divided by the row's total, so the steps out of one state sum to 1. A state "
+                   "with no outgoing step keeps zero in every column.",
+    "self_transition": "True when the step stayed in the same state, which is most steps in a slow run.",
+
+    # --- chemistry per oligomer or lineage ----------------------------------- #
+    "frames": "frames this record contributed, after every filter.",
+    "mean_contacts": "`contacts` divided by `frames`.",
+    "hydrophobic_fraction": "share of the record's inter-chain contacts between two apolar or aromatic "
+                            "residues.",
+    "salt_bridge_fraction": "share between a cation and an anion.",
+    "polar_fraction": "share between two polar residues.",
+    "cation_pi_fraction": "share between a cation and an aromatic ring.",
+    "mixed_polar_apolar_fraction": "share between a polar and an apolar residue.",
+    "polar_charged_fraction": "share between a polar and a charged residue.",
+    "like_charge_repulsive_contact_fraction": "share between two residues of the same charge, which "
+                                              "costs energy and is worth looking at when it is large.",
+    "involves_unclassified_residues_fraction": "share where at least one residue fell in no class, so "
+                                               "the other shares are of the remainder.",
+
+    # --- heterogeneity (a cache with more than one species) ------------------- #
+    "n_species_present": "species with at least one chain in the lineage.",
+    "is_hetero": "the lineage held more than one species at some point.",
+    "is_hetero_at_birth": "the root already held more than one species when it formed.",
+    "hetero_fraction": "fraction of the lineage's frames in which it held more than one species.",
+
+    # --- roots matched between analyses -------------------------------------- #
+    "chain_jaccard": "overlap of the two roots' chain sets, `shared / union`, kept when it is at least "
+                     "`--min-jaccard`. 1.0 means the sets are identical.",
+
+    # --- time to the target, per root (`survival --target-roots`) ------------- #
+    "outcome": "what happened to the root: `target` (its descendants reached the target), `dissolved`, "
+               "or `censored` when the run ended first.",
 
     # --- partition (`partition.csv`) ----------------------------------------- #
     "K_mean": "partition coefficient K of the species, averaged over the frames used: its mole fraction "
@@ -250,19 +350,24 @@ DESCRIPTIONS: Dict[str, str] = {
     "K_n_eff": "effective number of independent samples, `n / (2 * K_tau)`.",
     "K_n_dropped": "frames in which K could not be measured and were dropped before the autocorrelation "
                    "was estimated; when it is non-zero the retained samples are not adjacent in time.",
-    "frames_used": "frames that contributed to `K_mean`.",
+    "frames_used": "which part of the trajectory was measured, as text (\"last 25%\"). The number of "
+                   "frames is `n_frames`.",
     "degenerate": "True when K carries no information, which is the case with a single species.",
-    "K_host_ranked": "the same K with the host assembly chosen by rank instead of by size.",
-    "rank_agreement": "fraction of frames in which both rules pick the same assembly.",
+    "K_host_ranked": "the same K with the assembly chosen by the chain count of the majority species "
+                     "alone, instead of by total chain count. The two differ when a handful of the "
+                     "minority species promotes a small cluster.",
+    "rank_agreement": "fraction of frames in which both rules pick the same assembly. When it is low, "
+                      "K is a property of the definition rather than of the system.",
 
     # --- chemistry (`chemistry.csv`) ----------------------------------------- #
-    "class_a": "residue class of the first partner (apolar, polar, cation, anion, special).",
+    "class_a": "residue class of the first partner: apolar, aromatic, polar, cation, anion or other.",
     "class_b": "residue class of the second partner.",
     "channel": "the physical interaction this class pair stands for: `cation-anion` is the salt-bridge "
                "channel, `apolar-apolar` the hydrophobic one, and so on.",
     "mean_all": "mean contacts of this class pair per frame, over the whole trajectory.",
     "mean_late": "the same mean over the late tail of the trajectory only.",
-    "fraction_late": "`mean_late` as a fraction of the row's total late contacts.",
+    "fraction_late": "`mean_late` divided by the mean late inter-chain contacts of the whole system, "
+                     "so the rows of one run add up to 1.",
 
     # --- hotspots (`hotspots.csv`) ------------------------------------------- #
     "resid": "residue number, counted from 1 along the chain.",
@@ -286,9 +391,13 @@ DESCRIPTIONS: Dict[str, str] = {
     "host_at_entry": "host chains in the assembly when the guest arrived.",
     "host_at_exit": "host chains in it when the guest left.",
     "host_max_during": "the most host chains the assembly held while the guest was there.",
-    "host_growth_during": "host chains gained between the guest's arrival and its departure.",
+    "host_growth_during": "`host_max_during - host_at_entry`: how much larger the assembly got at its "
+                          "peak while the guest was there, which is not the same as its size at the "
+                          "guest's departure.",
     "host_growth_after": "host chains gained in the follow-up window after the guest left.",
-    "committed": "whether the assembly reached the commitment size during the visit.",
+    "committed": "whether the assembly this guest visited ever committed, which includes committing "
+                 "before the guest arrived (then `joined_after_commit` is true) and finishing a "
+                 "commitment run after it left. It does not say the guest caused anything.",
     "commit_idx": "analysed-frame index of that commitment.",
     "commit_frame": "trajectory frame of it.",
     "present_at_commit": "the guest was in the assembly in the commitment frame.",
@@ -307,7 +416,9 @@ DESCRIPTIONS: Dict[str, str] = {
     "sd": "standard deviation of the observable.",
     "sem_naive": "standard error that treats consecutive frames as independent; for a correlated series "
                  "it can be many times too small.",
-    "sem_corrected": "block-averaged standard error, which accounts for the correlation (quote this one).",
+    "sem_corrected": "standard error corrected for the correlation between frames, "
+                     "`sd / sqrt(n / (2 * tau))` with tau the integrated autocorrelation time "
+                     "(quote this one).",
     "autocorr_time": "integrated autocorrelation time tau, in analysed frames.",
     "n_effective": "independent samples the series is worth, `n / (2 * tau)`.",
     "geweke_z": "Geweke statistic comparing an early and a late window; above 2 in absolute size is "
@@ -346,15 +457,29 @@ def describe(column: str) -> str:
     name = str(column)
     if name in DESCRIPTIONS:
         return DESCRIPTIONS[name]
+    # A confidence bound, but only of a family that has bounds.
+    for bound, phrase in (("_lo", "lower"), ("_hi", "upper")):
+        if name.endswith(bound) and len(name) > len(bound):
+            stem = name[: -len(bound)]
+            if any(stem.startswith(p) for p in _BOUNDED) and describe(stem) != UNKNOWN:
+                return f"{phrase} end of the confidence interval for `{stem}`"
+    for pattern, template in _PATTERNS:
+        m = re.match(pattern, name)
+        if m:
+            parts = {k: (v or "").replace("_", " ") for k, v in m.groupdict().items()}
+            return template.format(**parts)
+    # A statistic over the runs of a group (`compare --group-by`).
+    for stat, template in _GROUP_STATS.items():
+        tail = "_" + stat
+        if name.endswith(tail) and len(name) > len(tail):
+            stem = name[: -len(tail)]
+            if describe(stem) != UNKNOWN:
+                return template.format(stem=f"`{stem}`")
     for suffix, template in _SUFFIXES:
         if name.endswith(suffix) and len(name) > len(suffix):
             stem = name[: -len(suffix)]
-            if not describe(stem).startswith("(not documented"):
+            if describe(stem) != UNKNOWN:
                 return template.format(stem=f"`{stem}`")
-    for prefix, template in _PREFIXES:
-        if name.startswith(prefix) and len(name) > len(prefix):
-            rest = name[len(prefix):].replace("_", " ")
-            return template.format(rest=rest)
     return UNKNOWN
 
 

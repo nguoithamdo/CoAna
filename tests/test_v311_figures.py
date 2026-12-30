@@ -342,7 +342,7 @@ def test_lineage_graph_refuses_an_unknown_layout(run):
 def test_lineage_graph_labels_only_the_largest_segments(run):
     _, result, _ = run
     fig, ax = lineage_plots.plot_lineage_graph(result, show_labels=2)
-    assert len([t for t in ax.texts if t.get_text().startswith("seg")]) <= 2
+    assert len([t for t in ax.texts if t.get_text().startswith("seg")]) == 2
     plt.close(fig)
     fig, ax = lineage_plots.plot_lineage_graph(result, show_labels=False)
     assert [t for t in ax.texts if t.get_text().startswith("seg")] == []
@@ -668,8 +668,8 @@ def test_a_strided_cache_keeps_its_physical_time(run):
     fig, ax, _ = monitor.plot_oligomer_panel(cache, finished, label, 8, inter_thresh=1, show=False,
                                              calibration=cal)
     lags = [np.asarray(ln.get_xdata()) for ln in ax.lines if len(ln.get_xdata()) > 1]
-    if lags:   # the MSD panel needs centres, which the fixture has
-        assert max(x.max() for x in lags) > 0.5 * width
+    assert lags, "panel 8 drew no curve, so the time axis was never tested"
+    assert max(x.max() for x in lags) > 0.5 * width
     plt.close(fig)
 
 
@@ -697,9 +697,10 @@ def test_contact_limits_the_caller_asked_for_are_kept(run):
 
     with _w.catch_warnings(record=True) as caught:
         _w.simplefilter("always")
-        fig, _, _ = lineage_plots.plot_whole_system_background(
+        fig, axes2, _ = lineage_plots.plot_whole_system_background(
             cache, result, calibration=PlotCalibration(contact_scale="log"))
         assert not [c for c in caught if "non-positive ylim" in str(c.message)]
+        assert any(ax.get_yscale() == "log" for ax in axes2.flat), "the log scale was ignored"
         plt.close(fig)
 
 
@@ -720,6 +721,11 @@ def test_a_single_size_still_gets_integer_ticks():
 def test_an_infinite_entry_does_not_break_the_colour_scale():
     T = np.array([[0.0, 0.0, 0.0], [0.0, 1.0, np.inf], [0.0, 2.0, 3.0]])
     monitor.plot_size_transition_matrix(T, show=False)   # must not raise
+    data = plt.gcf().axes[0].images[0].get_array()
+    mask = np.ma.getmaskarray(data)
+    assert mask.any(), "the infinite cell must be masked"
+    assert not mask.all(), "the finite cells must still be drawn"
+    assert np.isfinite(data.compressed()).all(), "an infinite value reached the colour scale"
     plt.close("all")
 
 
@@ -872,6 +878,8 @@ def test_one_source_size_is_not_called_row_normalised():
 
 def test_an_infinite_cell_does_not_break_the_colour_scale():
     monitor.plot_size_transition_matrix(np.array([[0.0, 0.0], [0.0, np.inf]]), min_size=1, show=False)
+    image = plt.gcf().axes[0].images[0]
+    assert np.ma.getmaskarray(image.get_array()).all(), "an infinite cell must not be coloured"
     plt.close("all")
 
 
@@ -919,3 +927,206 @@ def test_every_contact_plot_honours_the_contact_axis(run, func):
     assert ax.get_yscale() == "log", func
     assert ax.get_ylim() == (5.0, 5000.0), f"{func}: {ax.get_ylim()}"
     plt.close(fig)
+
+
+# --------------------------------------------------------------------------- #
+# The parts an outside review found untested                                   #
+# --------------------------------------------------------------------------- #
+
+def test_node_size_mode_measures_what_it_names():
+    """out, in and total weigh a node by different mass."""
+    from oligomer_analysis.monitor import _node_mass
+
+    # size 2 feeds size 3 and nothing comes back; size 4 only receives.
+    full = np.array([[0.0, 9.0, 0.0],
+                     [0.0, 0.0, 4.0],
+                     [0.0, 0.0, 0.0]], dtype=float)
+    labels = np.array([0, 1, 2])
+    out = _node_mass(full, labels, "out")
+    into = _node_mass(full, labels, "in")
+    total = _node_mass(full, labels, "total")
+    assert list(out) == [9.0, 4.0, 0.0]
+    assert list(into) == [0.0, 9.0, 4.0]
+    assert list(total) == [9.0, 13.0, 4.0]
+    # A drawn block that leaves out the first size must not change the rest.
+    assert list(_node_mass(full, np.array([1, 2]), "total")) == [13.0, 4.0]
+
+
+def test_an_invalid_node_size_mode_is_refused(run):
+    _, result, _ = run
+    M = build_cluster_transition_matrix(result.frames_clusters, min_size=2)
+    fig, ax = plt.subplots()
+    with pytest.raises(ValueError, match="node_size_mode"):
+        monitor._draw_transition_graph(ax, M, node_size_mode="sideways")
+    plt.close(fig)
+
+
+def test_the_report_time_grid_is_regular_when_frames_are_not():
+    """Unevenly analysed frames must not be drawn as if they were even."""
+    from oligomer_analysis.report import _frame_grid
+
+    assert list(_frame_grid([0, 3, 5])) == [0, 1, 2, 3, 4, 5]
+    assert list(_frame_grid([0, 5, 10, 15])) == [0, 5, 10, 15]
+    assert list(_frame_grid([7])) == [7]
+    assert list(_frame_grid([])) == []
+
+
+def test_the_final_frame_title_takes_its_unit_from_the_calibration(run):
+    """It must not parse the axis label: a unit may itself hold brackets."""
+    from oligomer_analysis.report import _final_frame_title
+
+    cache, _, _ = run
+    last = int(cache.frames[-1])
+    assert _final_frame_title(cache) == f"Final frame (frame {last})"
+    title = _final_frame_title(cache, PlotCalibration(time_per_frame=0.5, time_unit="ns (sim)"))
+    assert title == f"Final frame ({last * 0.5:g} ns (sim))"
+
+
+def test_the_column_edges_centre_a_column_on_its_tick(run):
+    from oligomer_analysis.report import _column_edges
+
+    cache, _, _ = run
+    lo, hi = _column_edges(cache.frames)
+    step = float(np.diff(np.asarray(cache.frames, dtype=float)).min())
+    assert lo == pytest.approx(float(cache.frames[0]) - 0.5 * step)
+    assert hi == pytest.approx(float(cache.frames[-1]) + 0.5 * step)
+    # One frame has no spacing of its own, so the time step supplies it.
+    one = _column_edges([4], PlotCalibration(time_per_frame=2.0))
+    assert one == (pytest.approx(7.0), pytest.approx(9.0))
+
+
+def test_a_snapshot_strip_reads_in_physical_time(run):
+    """plot_small_world_range takes a calibration, so its titles can show time."""
+    cache, _, finished = run
+    label = max(finished, key=lambda p: p.duration).label
+    fig, axes, _table = monitor.plot_small_world_range(
+        cache, finished, label, 0, 4, 1,
+        calibration=PlotCalibration(time_per_frame=0.5, time_unit="ns"), show=False)
+    titles = [ax.get_title() for ax in fig.axes if ax.get_title()]
+    assert titles, "the snapshots have no titles"
+    assert any("ns" in t for t in titles), titles
+    plt.close(fig)
+
+
+def test_the_audit_looks_inside_an_inset():
+    """Unreadable text in an inset is still unreadable."""
+    from oligomer_analysis.plotting_common import audit_figure
+
+    with coana_style():
+        fig, ax = plt.subplots()
+        ax.plot([0, 1], [0, 1])
+        ax.set_xlabel("Frame")
+        ax.set_ylabel("Size (chains)")
+        inset = ax.inset_axes((0.6, 0.6, 0.35, 0.35))
+        inset.plot([0, 1], [0, 1])
+        inset.text(0.5, 0.5, "3 pt", fontsize=3.0)
+        problems = audit_figure(fig)
+    assert any("font" in p.lower() or "small" in p.lower() for p in problems), problems
+    plt.close(fig)
+
+
+def test_an_inset_with_no_axis_raises_no_complaint_of_its_own():
+    """An inset drawn without a frame must not be reported as a fault.
+
+    A guard rather than a regression test: the audit draws the figure before it
+    collects text, which leaves an axis-off axes with no offset text to report.
+    """
+    from oligomer_analysis.plotting_common import audit_figure
+
+    with coana_style():
+        fig, ax = plt.subplots()
+        ax.plot([0, 1], [0.0, 2.5e6])
+        ax.set_xlabel("Frame")
+        ax.set_ylabel("Contacts")
+        inset = ax.inset_axes((0.55, 0.15, 0.4, 0.4))
+        inset.imshow(np.arange(16, dtype=float).reshape(4, 4))
+        inset.axis("off")
+        problems = audit_figure(fig)
+    assert problems == [], problems
+    plt.close(fig)
+
+
+
+# --------------------------------------------------------------------------- #
+# What round 3 found                                                           #
+# --------------------------------------------------------------------------- #
+
+def test_a_snapshot_graph_weighs_its_edges():
+    """weighted=True needs the contact counts to be on the edges."""
+    from oligomer_analysis.metrics import build_contact_graph_snapshot
+
+    cmap = np.zeros((4, 4))
+    for a, b, n in ((0, 1, 1), (1, 2, 20), (2, 3, 5)):
+        cmap[a, b] = cmap[b, a] = n
+    G = build_contact_graph_snapshot([0, 1, 2, 3], cmap, 1)
+    assert sorted(d["weight"] for _, _, d in G.edges(data=True)) == [1.0, 5.0, 20.0]
+
+    fig, ax = plt.subplots()
+    monitor._snapshot_graph_on_ax(ax, G, weighted=True)
+    widths = {round(float(w), 2) for c in ax.collections for w in np.atleast_1d(c.get_linewidths())}
+    assert len(widths - {0.0}) > 1, f"every edge was drawn at the same width: {widths}"
+    plt.close(fig)
+
+
+def test_a_dashboard_snapshot_weighs_its_edges():
+    """Panel 9 must mean the same thing by edge width as panel 6.
+
+    The fixture's contacts are all 1, which would give one width whatever the
+    code did, so this builds a cache whose pairs differ.
+    """
+    n = 4
+    cmap = np.zeros((n, n))
+    for a, b, w in ((0, 1, 1), (1, 2, 20), (2, 3, 5)):
+        cmap[a, b] = cmap[b, a] = w
+    cache = cache_from_cmaps([cmap, cmap])
+    fig, ax, _info = monitor.plot_panel9_style_snapshot(cache, list(range(n)), 0, 1,
+                                                        frame_is_index=True, show=False)
+    widths = {round(float(w), 2) for c in ax.collections for w in np.atleast_1d(c.get_linewidths())}
+    assert len(widths - {0.0}) > 1, f"the snapshot drew one width only: {widths}"
+    plt.close(fig)
+
+
+def test_a_sparse_count_matrix_is_not_called_row_normalised():
+    """Counts of one look exactly like probabilities of one."""
+    from oligomer_analysis.monitor import _row_normalised
+
+    counts = np.zeros((5, 5))
+    counts[2, 3] = 1.0
+    counts[3, 4] = 1.0
+    assert not _row_normalised(counts)
+    probabilities = np.zeros((5, 5))
+    probabilities[2, 3] = 0.4
+    probabilities[2, 4] = 0.6
+    probabilities[3, 4] = 1.0
+    assert _row_normalised(probabilities)
+
+
+def test_the_time_grid_does_not_explode_on_one_odd_frame():
+    """One frame off the pattern would otherwise make a grid of 100,000 columns."""
+    from oligomer_analysis.report import _frame_grid
+
+    assert len(_frame_grid([0, 1, 100000])) == 3
+    assert list(_frame_grid([10, 0])) == [0, 10]
+
+
+def test_the_final_frame_title_refuses_a_time_step_that_is_not_one(run):
+    from oligomer_analysis.report import _final_frame_title
+
+    cache, _, _ = run
+    with pytest.raises(ValueError, match="positive"):
+        _final_frame_title(cache, PlotCalibration(time_per_frame=-1.0))
+
+
+def test_an_unanalysed_frame_is_not_a_frame_with_nothing_in_it():
+    """A gap in the analysed frames is masked, not drawn as zero."""
+    import base64
+    import re as _re
+
+    from oligomer_analysis.report import _fig_size_time_heatmap
+
+    clusters = [[frozenset({0, 1})], [frozenset({0, 1, 2})]]
+    before = _fig_size_time_heatmap(clusters, np.array([0, 1]))      # no gap
+    after = _fig_size_time_heatmap(clusters, np.array([0, 3]))       # frames 1 and 2 unanalysed
+    assert base64.b64decode(before)[:4] == b"\x89PNG"
+    assert before != after, "a gap in the analysed frames changed nothing in the picture"
+    del _re

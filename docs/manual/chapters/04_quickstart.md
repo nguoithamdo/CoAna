@@ -2,7 +2,7 @@
 
 Five commands take a trajectory to a finished analysis. They are shown here on the demo system this manual builds; on your own run, replace the trajectory and the layout options.
 
-The demo system is {{value: demo_growth_chains}} coarse-grained chains of 8 residues in a cubic box, over {{value: demo_growth_frames}} frames. Chains 0–9 build one assembly by forming dimers, merging, splitting once and coming back together; chains 10–11 form a dimer that dissolves without ever joining it, and they touch end to end, so that pair is held by a single residue contact where the others share nine; the rest stay free. It is small enough that every command finishes in a second and the answers can be checked by hand.
+The demo system is {{value: demo_growth_chains}} coarse-grained chains of 8 residues in a cubic box, over {{value: demo_growth_frames}} frames. Chains 0–9 build one assembly by forming dimers, merging, splitting once and coming back together; chains 10–11 form a dimer that dissolves without ever joining it, and they touch end to end, so that pair is held by one or two residue contacts where the others share eight to eleven; the rest stay free. It is small enough that every command finishes in a second and the answers can be checked by hand.
 
 ```console
 $ python docs/manual/scripts/make_demo_system.py data

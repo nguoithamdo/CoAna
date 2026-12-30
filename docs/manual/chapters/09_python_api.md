@@ -20,7 +20,7 @@ import oligomer_analysis as oa
 cache = oa.load_cache("out/growth.npz")                    # existing cache
 cache = oa.precompute_cache(...)                           # from a trajectory
 every_second = oa.subset_cache_by_indices(cache, range(0, len(cache.frames), 2))
-window = oa.subset_cache_by_frames(cache, 10, 30)          # by trajectory frame number
+window = oa.subset_cache_by_frames(cache, range(10, 31))   # by trajectory frame number
 ```
 
 ## Tables instead of files

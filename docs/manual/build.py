@@ -93,6 +93,19 @@ class Runner:
                         out.append(pretty if prefix.endswith(sep) or not pretty else pretty.rstrip("/"))
                         i = j + len(prefix)
                     text = "".join(out)
+        # The prefix is gone, but a path under it still reads "graphs\\x.gexf".
+        # Only what follows one of the rewritten prefixes is touched.
+        for pretty in ("data/", "out/", "figures/"):
+            start = 0
+            while True:
+                j = text.find(pretty, start)
+                if j < 0:
+                    break
+                k = j + len(pretty)
+                while k < len(text) and (text[k].isalnum() or text[k] in "_-./\\"):
+                    k += 1
+                text = text[:j] + text[j:k].replace("\\", "/") + text[k:]
+                start = k
         return text
 
     def env(self) -> Dict[str, str]:
@@ -301,13 +314,14 @@ def gallery(run: Runner, cache: Path, alpha_syn: Optional[Path]) -> None:
     argv = [run.python, str(script), str(cache), str(run.figures), "--dpi", str(FIG_DPI)]
     if alpha_syn is not None:
         argv += ["--alpha-syn", str(alpha_syn)]
-    proc = subprocess.run(argv, capture_output=True, text=True, cwd=str(run.work),
-                          env={**os.environ, "MPLBACKEND": "Agg", "PYTHONIOENCODING": "utf-8"})
+    proc = subprocess.run(argv, capture_output=True, text=True, cwd=str(run.work), env=run.env())
     if proc.returncode != 0:
         raise RuntimeError(f"gallery failed:\n{proc.stdout}\n{proc.stderr}")
     print(proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else "  gallery ok", flush=True)
     manifest = json.loads((run.figures / "gallery.json").read_text(encoding="utf-8"))
-    run.values["gallery_count"] = str(len(manifest))
+    kinds = [k for k in manifest if not k.startswith("alpha_")]
+    run.values["gallery_count"] = str(len(kinds))
+    run.values["gallery_files"] = str(len(manifest))
     run.values.update({f"figure_caption_{k}": v["caption"] for k, v in manifest.items()})
 
 
@@ -315,8 +329,25 @@ def gallery(run: Runner, cache: Path, alpha_syn: Optional[Path]) -> None:
 # generated reference chapters
 # --------------------------------------------------------------------------- #
 
+def _import_checkout():
+    """Import the package from this checkout, whatever is installed.
+
+    The reference chapters are generated in the build script's own process, so
+    without this they would document an older wheel if one is installed.
+    """
+    if str(REPO) not in sys.path[:1]:
+        sys.path.insert(0, str(REPO))
+    import oligomer_analysis
+
+    where = Path(oligomer_analysis.__file__).resolve().parent.parent
+    if where != REPO.resolve():
+        raise RuntimeError(f"the manual would document {where}, not this checkout ({REPO})")
+    return oligomer_analysis
+
+
 def cli_reference(run: Runner) -> str:
     """The command reference, taken from the CLI's own help."""
+    _import_checkout()
     from oligomer_analysis import cli
 
     parser = cli._build_parser()
@@ -326,12 +357,9 @@ def cli_reference(run: Runner) -> str:
     for name, p in sub.choices.items():
         lines.append(f"### `coana {name}`")
         lines.append("")
-        summary = (p.description or "").strip() or (sub._choices_actions and "")
-        if summary:
-            lines.append(summary)
-            lines.append("")
+        # The help text below already opens with the description, so printing it
+        # above as well said everything twice.
         text = p.format_help().replace("python -m oligomer_analysis", "coana")
-        text = re.sub(r"^usage: coana ", "usage: coana ", text)
         lines.append("```text")
         lines.append(text.rstrip())
         lines.append("```")
@@ -359,6 +387,7 @@ def real_run_figures(run: Runner) -> str:
 
 def api_reference(run: Runner) -> str:
     """The Python reference, taken from the package's own docstrings."""
+    _import_checkout()
     import inspect
 
     import oligomer_analysis as oa
@@ -408,6 +437,7 @@ def api_reference(run: Runner) -> str:
 
 def columns_reference(run: Runner) -> str:
     """What every column of the produced tables means, read from the files."""
+    _import_checkout()
     import pandas as pd
 
     from oligomer_analysis import column_docs

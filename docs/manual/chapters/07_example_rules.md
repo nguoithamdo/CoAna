@@ -10,7 +10,7 @@ This chapter runs the same analysis under different rules and compares the answe
 
 {{run: lineage_thresh}}
 
-Raising the threshold from 1 to 4 residue contacts means that two chains must touch at four places before they count as one oligomer. In this system the chains of the growing assembly lie alongside each other and share nine residue contacts, so they are unaffected; the dimer of chains 10 and 11 touches end to end and shares only one, so at a threshold of 4 it is not an oligomer at all. It disappears, and with it a root, a lineage, a segment and two events.
+Raising the threshold from 1 to 4 residue contacts means that two chains must touch at four places before they count as one oligomer. In this system the chains of the growing assembly lie alongside each other and share eight to eleven residue contacts, so they are unaffected; the dimer of chains 10 and 11 touches end to end and shares one or two, so at a threshold of 4 it is not an oligomer at all. It disappears, and with it a root, a lineage, a segment and two events.
 
 That is the honest shape of this kind of check: the result did not merely wobble, one of the objects stopped existing. Whether that is a loss depends on what a reader means by "an oligomer", which is exactly the question the threshold answers.
 
@@ -20,7 +20,7 @@ Counting lineages in each analysis says little, because the two sets of lineages
 
 {{run: compare_roots_thresh}}
 
-The table says, for each root of the reference analysis, whether a matching root exists under the other rule, and whether the two agree about its fate:
+The table has one row per root of the *other* analysis, with the reference root it was matched to (`ref_root_id`) and that root's fate (`ref_fate`). A root of the reference that the other rule does not produce has no row at all, which is why five rows follow and not six:
 
 {{file: out/root_match_thresh.csv}}
 

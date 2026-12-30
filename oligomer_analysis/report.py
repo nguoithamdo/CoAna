@@ -84,11 +84,12 @@ _C = {
     "page": "#f9f9f7",
 }
 
-# One ramp for the whole package, ending on the figures' blue. It starts away
-# from white so that a single observation cannot read as an empty cell.
+# One ramp for the whole package, ending on the figures' blue. It starts at a
+# pale blue rather than at white, so the first step above zero is visible; a
+# cell nobody measured is masked instead and drawn in grey.
 _SEQ_BLUES = [
     "#eef4fb", "#cde2fb", "#b7d3f6", "#9ec5f4", "#86b6ef", "#6da7ec",
-    "#5598e7", "#3987e5", _P["blue"], "#256abf", "#1c5cab", "#184f95",
+    "#5598e7", "#3987e5", "#2b7ad2", _P["blue"], "#1c5cab", "#184f95",
     "#104281", "#0d366b",
 ]
 
@@ -234,6 +235,11 @@ def _fig_size_histogram(frames_clusters: List[List[frozenset]]) -> str:
     return _fig_b64(fig)
 
 
+#: Past this many columns a time heatmap is wider than any screen, and the
+#: regular grid is abandoned for the analysed frames themselves.
+_MAX_GRID_COLUMNS = 4000
+
+
 def _frame_grid(frames) -> np.ndarray:
     """A regular frame grid that holds every analysed frame.
 
@@ -245,10 +251,19 @@ def _frame_grid(frames) -> np.ndarray:
     f = np.asarray(frames, dtype=np.int64).ravel()
     if f.size <= 1:
         return f
+    f = np.unique(f)                      # frames out of order describe no grid
+    if f.size <= 1:
+        return f
     diffs = np.diff(f)
     positive = diffs[diffs > 0]
     step = int(math.gcd(*(int(d) for d in positive))) if positive.size > 1 else int(positive[0]) if positive.size else 1
     step = max(step, 1)
+    span = int(f[-1]) - int(f[0])
+    # One frame that does not fit the pattern (two caches joined, a hand-made
+    # subset) can make the gcd 1 and the grid enormous. Past the cap the
+    # picture would be unreadable anyway, so fall back to the analysed frames.
+    if span // step + 1 > _MAX_GRID_COLUMNS:
+        return f
     return np.arange(int(f[0]), int(f[-1]) + 1, step, dtype=np.int64)
 
 
@@ -277,6 +292,8 @@ def _final_frame_title(cache, calibration=None) -> str:
     last = int(cache.frames[-1])
     if cal.time_per_frame is None:
         return f"Final frame (frame {last})"
+    if not np.isfinite(cal.time_per_frame) or float(cal.time_per_frame) <= 0:
+        raise ValueError(f"time_per_frame must be a positive number, not {cal.time_per_frame!r}")
     # The unit comes from the calibration, not from parsing the axis label: a
     # unit of its own may hold brackets ("ns (sim)").
     return f"Final frame ({last * float(cal.time_per_frame):g} {cal.time_unit})"
@@ -296,21 +313,28 @@ def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.nd
     grid = _frame_grid(frames)
     index = {int(f): i for i, f in enumerate(grid)}
     occ = np.zeros((max_size - 1, max(len(grid), 1)), dtype=float)
+    analysed = np.zeros(max(len(grid), 1), dtype=bool)
     for t, clusters in enumerate(frames_clusters):
         col = index.get(int(frames[t])) if t < len(frames) else None
         if col is None:
             continue
+        analysed[col] = True
         for c in clusters:
             if len(c) >= 2:
                 occ[len(c) - 2, col] += 1
+    # A column nobody analysed is not a column with no oligomers in it: it is
+    # masked, and drawn in the "nothing here" grey.
+    data = np.ma.masked_where(np.broadcast_to(~analysed, occ.shape), occ)
     _edges = _column_edges(grid, calibration)
     fig = _new_fig(height=3.6)
     ax = fig.add_subplot(111)
+    ramp = _blues_cmap()
+    ramp.set_bad(_C["baseline"])
     im = ax.imshow(
-        occ,
+        data,
         aspect="auto",
         origin="lower",
-        cmap=_blues_cmap(),
+        cmap=ramp,
         interpolation="nearest",
         extent=(float(_edges[0]), float(_edges[1]), 1.5, max_size + 0.5),
     )

@@ -65,14 +65,31 @@ def produced(tmp_path_factory) -> dict:
     _coana(work, "mechanism", mixture, "--inter-thresh", 1, "--host", "A", "--guest", "B",
            "-o", work / "mechanism.csv")
     _coana(work, "compare", growth, mixture, "--inter-thresh", 1, "--out", work / "compare.csv")
+    # The flags an earlier review found uncovered, each of which adds columns.
+    _coana(work, "compare", growth, mixture, "--inter-thresh", 1, "--group-by", "n_chains",
+           "--out", work / "compare_grouped.csv")
+    _coana(work, "chemistry", mixture, "--inter-thresh", 1, "--per-oligomer",
+           work / "chemistry_per_oligomer.csv", "--per-lineage", work / "chemistry_per_lineage.csv",
+           "-o", work / "chemistry2.csv")
+    _coana(work, "chemistry", mixture, "--long", "-o", work / "chemistry_long.csv")
+    _coana(work, "export", growth, "--inter-thresh", 1, "--what", "both", "--out-dir", work / "net")
+    _coana(work, "lineage", mixture, "--inter-thresh", 1, "--min-size", 4, "--min-duration", 2,
+           "-o", work / "lineages_mixture.csv", "--directed-out", work / "directed.csv")
+    _coana(work, "compare-roots", growth, "--inter-thresh", 1, "--min-size", 6, "--min-jaccard", 0.5,
+           "-o", work / "root_match_jaccard.csv")
+    _coana(work, "survival", growth, "--inter-thresh", 1, "--min-size", 6,
+           "--target", work / "time_to_target2.csv", "--target-roots", work / "target_roots.csv",
+           "-o", work / "survival_table2.csv")
+    _coana(work, "hotspots", mixture, "--species-a", "A", "--species-b", "B",
+           "--regions", "head:1-4,tail:5-8", "-o", work / "hotspot_regions.csv")
 
     headers = {}
-    for path in sorted(work.glob("*.csv")):
+    for path in sorted(list(work.glob("*.csv")) + list((work / "net").glob("*.csv"))):
         with path.open(encoding="utf-8") as handle:
             header = next(csv.reader(handle), [])
         if header:
             headers[path.name] = header
-    assert len(headers) >= 14, f"only {len(headers)} tables were produced: {sorted(headers)}"
+    assert len(headers) >= 24, f"only {len(headers)} tables were produced: {sorted(headers)}"
     return headers
 
 
@@ -93,6 +110,40 @@ def test_the_listed_tables_match_what_is_written(produced, table, filename):
 def test_columns_of_refuses_a_table_it_does_not_know():
     with pytest.raises(KeyError, match="unknown table"):
         column_docs.columns_of("survival_table")
+
+
+#: Names a pattern rule could plausibly mis-read, with what each must say.
+#: An entry is checked for the phrase, not the whole sentence.
+_MUST_SAY = {
+    "resid_lo": "first residue",
+    "resid_hi": "last residue",
+    "rate_merge_lo": "confidence interval",
+    "cif_death_hi": "confidence interval",
+    "K_A": "partition coefficient",
+    "K_A_sd": "over the frames measured",
+    "K_A_host_ranked": "majority species",
+    "largest_cluster_late_mean": "over the runs of the group",
+    "bound_fraction_late_sem": "sd / sqrt(n)",
+    "n_lineages_mean": "over the runs of the group",
+    "contacts_A_B": "between a chain of species A and a chain of species B",
+    "peak_aSyn": "species aSyn",
+    "n_free_A": "species A",
+    "frames_used": "as text",
+    "on_fraction": "lineages",
+    "class_a": "aromatic",
+    "sem_corrected": "autocorrelation time",
+    "committed": "before the guest arrived",
+    "host_growth_during": "peak",
+    "exchange_fraction": "Jaccard",
+}
+
+
+@pytest.mark.parametrize("column,phrase", sorted(_MUST_SAY.items()))
+def test_a_name_a_rule_could_misread_says_the_right_thing(column, phrase):
+    """A description that parses the name wrongly is worse than none at all."""
+    text = column_docs.describe(column)
+    assert text != column_docs.UNKNOWN, f"{column} lost its description"
+    assert phrase in text, f"{column}: {text}"
 
 
 def test_a_confidence_bound_describes_its_own_quantity():

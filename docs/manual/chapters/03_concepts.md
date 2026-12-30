@@ -51,7 +51,7 @@ A fate is assigned relative to a **target state** the user defines: a segment th
 
 With the target defined, a lineage is
 
-- **on-pathway** when at least `min_contribution` (0.70 by default) of some target oligomer's chains came from it,
+- **on-pathway** when at least `min_contribution` (0.70 by default) of one of its own oligomers' chains is later found together inside a target oligomer. The denominator is the lineage's own size, not the target's, so a dimer that joins a 20-mer and stays counts as on-pathway,
 - **off-pathway** when its contribution never exceeds `off_path_contribution_threshold` (0.30 by default),
 - **uncertain** in between, or when the run ended before the question could be settled.
 

@@ -115,7 +115,9 @@ def figure_commitment_predictors(
             "no panel for " + ", ".join(repr(p) for p in missing)
             + ": not a column of the feature table (it has "
             + ", ".join(repr(c) for c in table.columns if c not in ("segment_id", "lineage_id")) + ")",
-            UserWarning, stacklevel=2,
+            # 3, not 2: this function is wrapped by @styled, so 2 would name
+            # the wrapper's line in plotting_common.py instead of the caller's.
+            UserWarning, stacklevel=3,
         )
     if not drawn:
         raise ValueError(

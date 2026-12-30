@@ -90,6 +90,18 @@ and TrueType fonts in vector output so a journal can edit the text.
 - Default calibration values changed with the new style: `marker_size` 4.0 to
   2.5, `line_width` 1.5 to 1.0, `node_size_min` 250 to 30, `node_size_max` 1800
   to 420, `figsize` to the journal widths. Pass `figsize=` for the old sizes.
+  The node sizes are areas in points squared, so a script that set its own
+  `node_size_min`/`node_size_max` keeps the sizes it asked for, and only a
+  script that relied on the defaults sees smaller nodes.
+- `plot_small_world_range` now puts at most 5 snapshots in a row instead of 8,
+  so each panel is wide enough for its labels. A row of 8 is still available
+  with `ncols=8`.
+- `columns_of` raises `KeyError` for a table it does not list; it holds
+  `lineages` and `lifetimes` only. Column *descriptions* cover every table the
+  commands write, and a test fails if a command writes a column with no entry.
+  Several descriptions were wrong before this release, `contribution_score`
+  among them, where the denominator was inverted: a script that printed them
+  beside its results was printing a wrong sentence about a right number.
 
 ## Unreleased (3.10.2 candidate)
 

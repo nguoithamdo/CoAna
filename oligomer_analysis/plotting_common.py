@@ -687,11 +687,7 @@ def audit_figure(fig, *, min_font: float = 5.0, max_font: float = 10.0, toleranc
         if not ax.axison:
             skip.update(id(t) for t in ax.get_xticklabels() + ax.get_yticklabels())
             skip.update({id(ax.xaxis.label), id(ax.yaxis.label)})
-            skip.update({id(ax.xaxis.offsetText), id(ax.yaxis.offsetText)})
             continue
-        for axis in (ax.xaxis, ax.yaxis):
-            if not axis.offsetText.get_text():
-                skip.add(id(axis.offsetText))
         for axis in (ax.xaxis, ax.yaxis):
             all_labels = [t.label1 for t in axis.get_major_ticks()] + [t.label2 for t in axis.get_major_ticks()]
             all_labels += [t.label1 for t in axis.get_minor_ticks()] + [t.label2 for t in axis.get_minor_ticks()]

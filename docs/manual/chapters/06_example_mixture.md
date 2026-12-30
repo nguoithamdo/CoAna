@@ -8,7 +8,7 @@ The demo mixture is 12 chains of species A (8 residues) and 6 of species B (4 re
 
 {{run: precompute_mixture | head=8}}
 
-`--species A:12x8,B:6x4` replaces the single-species layout options: 12 chains of 8 residues called A, then 6 chains of 4 residues called B. Two extra flags ask Stage A to keep information that cannot be added later:
+`--species A:8x12,B:4x6` replaces the single-species layout options: it reads as beads first, then count, so this is 12 chains of 8 beads called A, then 6 chains of 4 beads called B. Writing it the other way round (`A:12x8`) is accepted, because 12 chains of 8 beads and 8 chains of 12 beads occupy the same atoms, and every chain is then cut in the wrong place. Two extra flags ask Stage A to keep information that cannot be added later:
 
 - `--contact-classes` bins every inter-chain residue contact into hydrophobic, polar and salt-bridge channels while the residue pairs are still in memory. Without it, `coana chemistry` has nothing to work from, because the pair list is discarded once contacts have been counted per chain.
 - `--hotspot-blocks 4` keeps a residue-resolved contact map between the species in each of 4 equal time blocks, which is what `coana hotspots` reads. The blocks are stretches of the trajectory, not of the sequence, so an interface that forms late can be told from one that was there at the start.
