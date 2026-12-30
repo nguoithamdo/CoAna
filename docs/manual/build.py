@@ -308,12 +308,19 @@ def run_examples(run: Runner, alpha_syn: Optional[Path]) -> None:
     gallery(run, cache, alpha_syn)
 
 
+#: Time per analysed frame of the real cache given with --alpha-syn, in ns. It
+#: cannot be read from a cache, which stores frame numbers only, so it is stated
+#: here and printed in the caption it produces.
+ALPHA_SYN_NS_PER_FRAME = 1.0
+
+
 def gallery(run: Runner, cache: Path, alpha_syn: Optional[Path]) -> None:
     """Draw one example of every figure CoAna makes."""
     script = HERE / "scripts" / "make_gallery.py"
     argv = [run.python, str(script), str(cache), str(run.figures), "--dpi", str(FIG_DPI)]
     if alpha_syn is not None:
-        argv += ["--alpha-syn", str(alpha_syn)]
+        argv += ["--alpha-syn", str(alpha_syn.resolve()),
+                 "--real-time-per-frame", str(ALPHA_SYN_NS_PER_FRAME), "--real-time-unit", "ns"]
     proc = subprocess.run(argv, capture_output=True, text=True, cwd=str(run.work), env=run.env())
     if proc.returncode != 0:
         raise RuntimeError(f"gallery failed:\n{proc.stdout}\n{proc.stderr}")
@@ -435,6 +442,24 @@ def api_reference(run: Runner) -> str:
     return "\n".join(lines)
 
 
+def _species_of_run(run: "Runner") -> tuple:
+    """The species names of the example's cache, so their columns are described."""
+    try:
+        from oligomer_analysis import load_cache
+
+        cache = run.out / "mixture.npz"
+        if not cache.exists():
+            return ()
+        meta = load_cache(str(cache)).meta.get("species")
+        if isinstance(meta, dict):
+            return tuple(meta.get("names") or ())
+        if isinstance(meta, str) and meta:
+            return tuple(part.split(":")[0] for part in meta.split(","))
+    except Exception:
+        pass
+    return ()
+
+
 def columns_reference(run: Runner) -> str:
     """What every column of the produced tables means, read from the files."""
     _import_checkout()
@@ -442,28 +467,28 @@ def columns_reference(run: Runner) -> str:
 
     from oligomer_analysis import column_docs
 
-    wanted = [
-        ("lineages.csv", run.out / "lineages.csv"),
-        ("lineage_features.csv", run.out / "lineage_features.csv"),
-        ("segment_features.csv", run.out / "segment_features.csv"),
-        ("survival_table.csv", run.out / "survival_table.csv"),
-        ("per_size_rates.csv", run.out / "per_size_rates.csv"),
-        ("chemistry.csv", run.out / "chemistry.csv"),
-    ]
-    lines = ["The tables below are the ones the manual's example produced; the columns are read from those",
-             "files, so a column that is not listed here is not written by this version.", ""]
-    for title, path in wanted:
-        if not path.exists():
-            continue
+    paths = sorted(list(run.out.glob("*.csv")) + list((run.out / "net").glob("*.csv")),
+                   key=lambda p: (p.parent != run.out, p.name))
+    if not paths:
+        return "The example wrote no tables, so this reference is empty."
+    species = _species_of_run(run)
+    lines = [f"Every one of the {len(paths)} tables the manual's example wrote is below, with its columns read "
+             "from the file itself: a column that is not listed here is not written by this version of the "
+             "command that produced that table. A command run with other options can write other columns, and "
+             "`coana columns` describes any of them.", ""]
+    if species:
+        lines[0] += f" The example's species are {', '.join('`' + s + '`' for s in species)}."
+    for path in paths:
         df = pd.read_csv(path)
-        lines.append(f"### `{title}`")
+        name = path.name if path.parent == run.out else f"net/{path.name}"
+        lines.append(f"### `{name}`")
         lines.append("")
         lines.append(f"{len(df)} rows, {len(df.columns)} columns.")
         lines.append("")
         lines.append("| Column | Meaning |")
         lines.append("|---|---|")
         for col in df.columns:
-            lines.append(f"| `{col}` | {column_docs.describe(col)} |")
+            lines.append(f"| `{col}` | {column_docs.describe(col, species=species)} |")
         lines.append("")
     return "\n".join(lines)
 
@@ -581,8 +606,15 @@ def assemble(run: Runner, generated: Dict[str, str]) -> str:
 
 
 def build_pdf(markdown: Path, work: Path, out_pdf: Path, metadata: Path) -> None:
+    _import_checkout()
+    import oligomer_analysis as oa
+
+    # The title page names the version it was built from, read from the package
+    # rather than written in the metadata file, which went on saying 3.11.0
+    # through every build of 3.10.1.
     argv = ["pandoc", str(metadata), str(markdown), "-o", str(out_pdf), "--pdf-engine=xelatex",
             "--toc", "--toc-depth=2", "--number-sections", "--resource-path", str(work),
+            "-M", f"date=Version {oa.__version__}",
             "-V", "linkcolor=blue", "--highlight-style=tango"]
     proc = subprocess.run(argv, capture_output=True, text=True, cwd=str(work))
     if proc.returncode != 0:
@@ -603,8 +635,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # rewriting (coana writes what it resolved) and into the page.
     work: Path = args.work.resolve()
     if work.exists() and not args.keep:
+        # Only a folder this script made is deleted. `--work ~/Documents` used
+        # to be emptied without a word; now it has to be a build of the manual,
+        # which the marker file says, or empty.
+        marker = work / ".coana-manual-build"
+        own = work == (HERE / "_build").resolve()
+        if not own and not marker.exists() and any(work.iterdir()):
+            raise SystemExit(
+                f"--work {work} is not empty and is not a build folder of this manual "
+                f"(no {marker.name} in it). Point --work at a new folder, delete that one "
+                f"yourself, or pass --keep to build inside it as it is."
+            )
         shutil.rmtree(work)
     work.mkdir(parents=True, exist_ok=True)
+    (work / ".coana-manual-build").write_text(
+        "This folder is rebuilt by docs/manual/build.py and holds nothing else.\n", encoding="utf-8")
     # --keep must not leave yesterday's figures behind: a real-run figure from
     # an earlier --alpha-syn build would otherwise be embedded by a build that
     # never drew it.

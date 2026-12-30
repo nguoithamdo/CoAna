@@ -96,7 +96,17 @@ def _snapshot_indices(pathway: Pathway) -> tuple[int, int, int]:
 
 
 def _transition_prob_matrix(T: np.ndarray, normalise: Optional[str] = "all") -> np.ndarray:
+    """Counts as probabilities, by row or over the whole matrix.
+
+    An infinite or missing cell is kept out of the denominator and passed
+    through as it is. Summing it in made every finite cell zero (over the whole
+    matrix) or wiped out its row, so one bad cell silently deleted good
+    observations instead of only itself.
+    """
     M = T.astype(float)
+    bad = ~np.isfinite(M)
+    if bad.any():
+        M = np.where(bad, 0.0, M)
     if normalise == "row":
         row = M.sum(axis=1, keepdims=True)
         row[row == 0] = 1.0
@@ -105,6 +115,8 @@ def _transition_prob_matrix(T: np.ndarray, normalise: Optional[str] = "all") -> 
         total = M.sum()
         if total > 0:
             M = M / total
+    if bad.any():
+        M = np.where(bad, np.nan, M)      # masked by the drawing, not counted
     return M
 
 
@@ -197,7 +209,7 @@ def plot_size_transition_matrix(
     given the current one) or ``"all"`` (fraction of all transitions). With
     ``log_color`` (default) the colour scale is logarithmic so that rare
     transitions stay visible next to the dominant diagonal; cells with no
-    transition are left white. Returns the (normalised) matrix.
+    transition are drawn in grey. Returns the (normalised) matrix.
 
     For oligomers up to size 100, use for example:
     ``PlotCalibration(max_oligomer_size=100, size_tick_step=10,
@@ -432,10 +444,22 @@ def _draw_size_transition_network(ax, M: np.ndarray, labels: np.ndarray, *, thr:
         raise ValueError("node_size_by must be 'mass' or 'size'")
     areas = scale_node_sizes(values, cal) if len(values) else np.array([])
     if layout == "arc" and len(labels):
-        # Keep neighbouring size nodes from overlapping on the line.
+        # Keep neighbouring size nodes from overlapping on the line. Clipping
+        # each area at the same ceiling flattened every node to one size as soon
+        # as the ceiling fell below node_size_min, which is what happens on a
+        # hundred states: the whole point of the areas was then lost. The range
+        # is rescaled into the space available instead, so the order and the
+        # relative differences survive however many states there are.
         fig_w = ax.figure.get_size_inches()[0]
         spacing_pt = fig_w * ax.get_position().width * 72.0 / max(len(labels), 1)
-        areas = np.minimum(areas, (0.85 * spacing_pt) ** 2)
+        ceiling = (0.85 * spacing_pt) ** 2
+        if areas.size and float(np.nanmax(areas)) > ceiling:
+            lo, hi = float(np.nanmin(areas)), float(np.nanmax(areas))
+            floor = min(ceiling * 0.12, lo)       # still visible, still smaller
+            if hi > lo:
+                areas = floor + (areas - lo) / (hi - lo) * (ceiling - floor)
+            else:
+                areas = np.full_like(areas, ceiling)
 
     G = nx.DiGraph()
     for idx, size_label in enumerate(labels):
@@ -600,8 +624,16 @@ def _draw_transition_graph(ax, M: np.ndarray, thr: float = 1e-3, seed: int = 40,
                                   mass_is_informative=not _row_normalised(full))
 
 
-def _snapshot_graph_on_ax(ax, G, *, label_map=None, node_size: Optional[float] = None, weighted: bool = False) -> None:
-    """Contact network of one snapshot: circular layout, labels for small oligomers only."""
+def _snapshot_graph_on_ax(ax, G, *, label_map=None, node_size: Optional[float] = None, weighted: bool = False,
+                          weight_range: Optional[tuple] = None) -> None:
+    """Contact network of one snapshot: circular layout, labels for small oligomers only.
+
+    ``weight_range`` is the ``(low, high)`` contact count that the thinnest and
+    the thickest edge stand for. Several snapshots of one oligomer are drawn on
+    the range of all of them, so a thicker edge in the last frame really does
+    mean more contacts than in the first; without it each snapshot is scaled on
+    its own and the widths of two frames say nothing about each other.
+    """
     import networkx as nx
 
     ax.set_axis_off()
@@ -615,7 +647,9 @@ def _snapshot_graph_on_ax(ax, G, *, label_map=None, node_size: Optional[float] =
     if G.number_of_edges():
         if weighted:
             w = np.array([float(G.edges[e].get("weight", 1.0)) for e in G.edges])
-            widths = 0.4 + 1.8 * (w - w.min()) / (w.max() - w.min()) if w.max() > w.min() else np.full(len(w), 0.8)
+            lo, hi = (float(min(weight_range)), float(max(weight_range))) if weight_range else (w.min(), w.max())
+            widths = (0.4 + 1.8 * np.clip((w - lo) / (hi - lo), 0.0, 1.0) if hi > lo
+                      else np.full(len(w), 0.8))
         else:
             widths = 0.6
         nx.draw_networkx_edges(G, pos, ax=ax, edge_color=PALETTE["dark_grey"], width=widths)
@@ -652,12 +686,16 @@ def _draw_three_config_chain_graphs(ax, members_start, cmap_start, fr_start, mem
     """Dashboard panel 6: contact networks at the first, peak and last frame (edge width = residue contacts)."""
     cal = resolve_plot_calibration(calibration)
     subaxes = _three_snapshot_axes(ax)
-    for sub, name, members, cmap, fr in zip(
-        subaxes, ("First", "Peak", "Last"),
-        (members_start, members_peak, members_last), (cmap_start, cmap_peak, cmap_last), (fr_start, fr_peak, fr_last),
+    drawn = [_weighted_contact_graph(m, c, inter_thresh)
+             for m, c in zip((members_start, members_peak, members_last),
+                             (cmap_start, cmap_peak, cmap_last))]
+    span = _weight_range(drawn)
+    for sub, name, G, members, fr in zip(
+        subaxes, ("First", "Peak", "Last"), drawn,
+        (members_start, members_peak, members_last), (fr_start, fr_peak, fr_last),
     ):
-        G = _weighted_contact_graph(members, cmap, inter_thresh)
-        _snapshot_graph_on_ax(sub, G, label_map=label_map, node_size=node_size, weighted=True)
+        _snapshot_graph_on_ax(sub, G, label_map=label_map, node_size=node_size, weighted=True,
+                              weight_range=span)
         sub.set_title(f"{name}: {_time_text(fr, cal)}, N = {len(members)}", fontsize=7, loc="center", pad=1.5)
 
 
@@ -691,6 +729,12 @@ def _fmt_member_list(members, per_line: int = 9, max_lines: int = 8) -> str:
     return "\n".join(lines)
 
 
+def _weight_range(graphs) -> Optional[tuple]:
+    """The contact counts the thinnest and thickest edge of a set stand for."""
+    weights = [float(d.get("weight", 1.0)) for G in graphs for *_e, d in G.edges(data=True)]
+    return (min(weights), max(weights)) if weights else None
+
+
 def _draw_snapshot_network(ax, G, label_map=None, node_size: Optional[float] = None):
     _snapshot_graph_on_ax(ax, G, label_map=label_map, node_size=node_size, weighted=False)
 
@@ -701,6 +745,7 @@ def draw_panel9_small_world(ax9, *, cache: ContactCache, pathway: Pathway, membe
     s0 = int(_pathway_get(pathway, "start_idx"))
     cmaps = [cache.cmaps[s0 + t] for t in (t_start, t_peak, t_last)]
     graphs = [build_contact_graph_snapshot(m, c, inter_thresh) for m, c in zip((members_start, members_peak, members_last), cmaps)]
+    span = _weight_range(graphs)
     scores = [small_worldness_S(G, n_rand=n_rand, seed=seed + k + 1) for k, G in enumerate(graphs)]
 
     def fmt(x):
@@ -709,7 +754,8 @@ def draw_panel9_small_world(ax9, *, cache: ContactCache, pathway: Pathway, membe
     subaxes = _three_snapshot_axes(ax9)
     for sub, name, G, sc, fr, members in zip(subaxes, ("First", "Peak", "Last"), graphs, scores,
                                              (fr_start, fr_peak, fr_last), (members_start, members_peak, members_last)):
-        _snapshot_graph_on_ax(sub, G, label_map=label_map, node_size=node_size, weighted=True)
+        _snapshot_graph_on_ax(sub, G, label_map=label_map, node_size=node_size, weighted=True,
+                              weight_range=span)
         sub.set_title(f"{name}: N = {len(members)}, S = {fmt(sc.S)}", fontsize=7, loc="center", pad=1.5)
     return {"start": scores[0], "peak": scores[1], "last": scores[2]}
 
@@ -1001,8 +1047,13 @@ def _draw_panel9_style_snapshot_on_ax(
     frame_is_index: bool = False,
     node_size: Optional[float] = None,
     calibration: Optional[PlotCalibration | dict] = None,
+    weight_range: Optional[tuple] = None,
 ):
-    """Draw one contact-graph snapshot with its small-world index on an existing axis."""
+    """Draw one contact-graph snapshot with its small-world index on an existing axis.
+
+    ``weight_range`` lets a caller drawing several snapshots give them one edge
+    width scale; on its own each snapshot is scaled by its own extremes.
+    """
     if frame_is_index:
         idx = int(frame)
         if idx < 0 or idx >= len(cache.frames):
@@ -1020,7 +1071,8 @@ def _draw_panel9_style_snapshot_on_ax(
     G = build_contact_graph_snapshot(members, cmap, inter_thresh)
     score = small_worldness_S(G, n_rand=n_rand, seed=seed)
     fmt = lambda x: f"{x:.2f}" if np.isfinite(x) else "n/a"  # noqa: E731
-    _snapshot_graph_on_ax(ax, G, label_map=label_map, node_size=node_size, weighted=True)
+    _snapshot_graph_on_ax(ax, G, label_map=label_map, node_size=node_size, weighted=True,
+                          weight_range=weight_range)
     ax.set_title(f"{_frame_title(fr_num, calibration)}\nN = {len(members)}, S = {fmt(score.S)}",
                  fontsize=6, loc="center", pad=2)
     return {"frame": fr_num, "members": members, "S": score.S, "C": score.C, "L": score.L, "Cr": score.Cr, "Lr": score.Lr, "n": score.n, "m": score.m}
@@ -1096,6 +1148,10 @@ def plot_small_world_range(
     fig, axes = new_figure(nrows, ncols, figsize=(cell_figsize[0] * ncols, cell_figsize[1] * nrows + 0.25))
     axes = np.atleast_1d(axes).ravel()
 
+    # One width scale over the whole strip, so a thicker edge in a later frame
+    # means more contacts and not merely a different frame.
+    span = _weight_range([build_contact_graph_snapshot(sets[t], cache.cmaps[start_idx + t], inter_thresh)
+                          for t in selected_t])
     rows = []
     for k, t in enumerate(selected_t):
         ax = axes[k]
@@ -1104,7 +1160,7 @@ def plot_small_world_range(
         info = _draw_panel9_style_snapshot_on_ax(
             ax=ax, cache=cache, members=sets[t], frame=fr_num, inter_thresh=inter_thresh, label_map=label_map,
             n_rand=n_rand, seed=seed + k, frame_is_index=False, node_size=panel9_node_size,
-            calibration=calibration,
+            calibration=calibration, weight_range=span,
         )
         rows.append({
             "label": target_label,

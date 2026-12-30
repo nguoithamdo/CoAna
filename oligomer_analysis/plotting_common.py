@@ -687,6 +687,10 @@ def audit_figure(fig, *, min_font: float = 5.0, max_font: float = 10.0, toleranc
         if not ax.axison:
             skip.update(id(t) for t in ax.get_xticklabels() + ax.get_yticklabels())
             skip.update({id(ax.xaxis.label), id(ax.yaxis.label)})
+            # An axis turned off after the figure was drawn keeps the offset
+            # text it had ("+1e8"), and matplotlib still exposes it, so without
+            # this the audit complains about text nobody can see.
+            skip.update({id(ax.xaxis.offsetText), id(ax.yaxis.offsetText)})
             continue
         for axis in (ax.xaxis, ax.yaxis):
             all_labels = [t.label1 for t in axis.get_major_ticks()] + [t.label2 for t in axis.get_major_ticks()]

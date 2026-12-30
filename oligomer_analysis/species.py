@@ -93,7 +93,37 @@ def parse_species_spec(spec: str) -> List[Tuple[str, int, int]]:
     names = [n for n, _b, _c in out]
     if len(set(names)) != len(names):
         raise ValueError(f"duplicate species names in spec: {names}")
+    for name in names:
+        clash = colliding_columns(name)
+        if clash:
+            raise ValueError(
+                f"species name {name!r} would produce the column {clash[0]!r}, which already means "
+                f"something else in CoAna's tables, so the real value would be overwritten without a "
+                f"word of warning. Rename the species (for example {name + '1'!r})."
+            )
     return out
+
+
+#: Column names a species generates, as a format string each.
+_SPECIES_COLUMNS = (
+    "n_{s}", "peak_{s}", "largest_{s}", "K_{s}", "K_{s}_sd", "K_{s}_host_ranked", "x_{s}",
+    "n_free_{s}", "n_bound_{s}", "bound_fraction_{s}", "n_pure_{s}_clusters", "n_{s}_in_hetero",
+    "n_{s}_at_birth", "contacts_{s}_{s}",
+)
+
+
+def colliding_columns(name: str) -> List[str]:
+    """Columns this species name would overwrite, in order.
+
+    A species called ``segments`` makes ``n_segments``, which a lineage table
+    already writes: the species count silently replaced the number of segments.
+    The check is against the names CoAna documents, which is the list of names
+    that mean something on their own.
+    """
+    from .column_docs import DESCRIPTIONS
+
+    made = {pattern.format(s=name) for pattern in _SPECIES_COLUMNS}
+    return sorted(c for c in made if c in DESCRIPTIONS)
 
 
 def monomer_atom_counts_from_spec(spec: str) -> List[int]:

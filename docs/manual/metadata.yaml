@@ -2,7 +2,7 @@
 title: "CoAna user manual"
 subtitle: "Coupled Analysis Framework for Quantifying Biomolecular Assembly and Condensation Dynamics"
 author: "Nguyen Truong Co"
-date: "Version 3.11.0"
+date: "Version (filled in by build.py from the package)"
 documentclass: article
 classoption: [11pt]
 geometry: [a4paper, margin=2.4cm]

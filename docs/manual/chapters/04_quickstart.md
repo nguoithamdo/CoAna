@@ -12,6 +12,12 @@ mixture: data/demo_mixture.gro (30 frames)
 
 ## Contacts
 
+The commands below write into `out/`, so make it first; CoAna writes a file where it is told to, and does not create the folder.
+
+```console
+$ mkdir out
+```
+
 {{run: precompute}}
 
 ## What is in the cache

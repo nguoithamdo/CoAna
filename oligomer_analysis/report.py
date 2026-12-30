@@ -159,24 +159,47 @@ def _time(frames, calibration=None):
     return time_axis(frames, calibration)
 
 
-def _fig_free_bound(cache: ContactCache, calibration=None) -> str:
+def _free_bound_counts(cache: ContactCache, inter_thresh: int = 1):
+    """Bound and free chains per frame at ``inter_thresh``.
+
+    Stage A stores counts for any positive contact. The report draws them under
+    a caption that names the edge rule it was given, so above a threshold of
+    one they have to be counted again: the weakly held pair of the manual's own
+    demo is bound by the cached rule and free at a threshold of four.
+    """
+    if int(inter_thresh) <= 1:
+        return np.asarray(cache.n_bound), np.asarray(cache.n_free)
+    bound, free = [], []
+    for t in range(len(cache.frames)):
+        cmap = np.asarray(cache.cmaps[t])
+        edges = cmap >= int(inter_thresh)
+        np.fill_diagonal(edges, False)
+        is_bound = edges.any(axis=1)
+        bound.append(int(is_bound.sum()))
+        free.append(int(is_bound.size - is_bound.sum()))
+    return np.asarray(bound), np.asarray(free)
+
+
+def _fig_free_bound(cache: ContactCache, calibration=None, inter_thresh: int = 1) -> str:
     fig = _new_fig()
     ax = fig.add_subplot(111)
     x, xlabel = _time(cache.frames, calibration)
-    ax.plot(x, cache.n_bound, color=_C["blue"], linewidth=2, label="Bound monomers")
-    ax.plot(x, cache.n_free, color=_C["orange"], linewidth=2, label="Free monomers")
+    n_bound, n_free = _free_bound_counts(cache, inter_thresh)
+    ax.plot(x, n_bound, color=_C["blue"], linewidth=2, label="Bound monomers")
+    ax.plot(x, n_free, color=_C["orange"], linewidth=2, label="Free monomers")
     ax.set_ylim(bottom=0)
     _style_ax(ax, xlabel=xlabel, ylabel="Monomers")
     _legend(ax)
     return _fig_b64(fig)
 
 
-def _fig_bound_fraction(cache: ContactCache, calibration=None) -> str:
+def _fig_bound_fraction(cache: ContactCache, calibration=None, inter_thresh: int = 1) -> str:
     fig = _new_fig(height=2.9)
     ax = fig.add_subplot(111)
-    total = cache.n_bound.astype(float) + cache.n_free.astype(float)
+    n_bound, n_free = _free_bound_counts(cache, inter_thresh)
+    total = n_bound.astype(float) + n_free.astype(float)
     total[total == 0] = np.nan
-    frac = cache.n_bound / total
+    frac = n_bound / total
     x, xlabel = _time(cache.frames, calibration)
     ax.plot(x, frac, color=_C["blue"], linewidth=2)
     ax.fill_between(x, 0, frac, color=_C["blue"], alpha=0.10, linewidth=0)
@@ -260,11 +283,18 @@ def _frame_grid(frames) -> np.ndarray:
     step = max(step, 1)
     span = int(f[-1]) - int(f[0])
     # One frame that does not fit the pattern (two caches joined, a hand-made
-    # subset) can make the gcd 1 and the grid enormous. Past the cap the
-    # picture would be unreadable anyway, so fall back to the analysed frames.
-    if span // step + 1 > _MAX_GRID_COLUMNS:
-        return f
-    return np.arange(int(f[0]), int(f[-1]) + 1, step, dtype=np.int64)
+    # subset) can make the gcd 1 and the grid as long as the trajectory. The
+    # grid is then coarsened until it fits, so a column still sits at the time
+    # it describes: dropping to the analysed frames themselves would space three
+    # frames 0, 1 and 100000 evenly and invent everything in between.
+    coarsened = False
+    while span // step + 1 > _MAX_GRID_COLUMNS:
+        step *= 2
+        coarsened = True
+    # A coarsened grid needs one more column, because its last column starts
+    # before the last analysed frame and has to contain it.
+    stop = int(f[-1]) + 1 + (step if coarsened else 0)
+    return np.arange(int(f[0]), stop, step, dtype=np.int64)
 
 
 def _column_edges(frames, calibration=None):
@@ -299,6 +329,37 @@ def _final_frame_title(cache, calibration=None) -> str:
     return f"Final frame ({last * float(cal.time_per_frame):g} {cal.time_unit})"
 
 
+def _size_time_grid(frames_clusters, frames: np.ndarray, max_size: int):
+    """The heatmap's time grid, its oligomer counts and which columns were analysed.
+
+    Returns ``(grid, occ, analysed)``: the frame numbers of the columns, an
+    ``(max_size - 1, n_columns)`` count of oligomers per size and column, and a
+    flag per column saying whether any frame in it was analysed. Separate from
+    the drawing so that the placement of irregular and repeated frames can be
+    checked without reading pixels.
+    """
+    grid = _frame_grid(frames)
+    occ = np.zeros((max(max_size - 1, 1), max(len(grid), 1)), dtype=float)
+    analysed = np.zeros(max(len(grid), 1), dtype=bool)
+    seen = set()
+    for t, clusters in enumerate(frames_clusters):
+        if t >= len(frames):
+            continue
+        frame = int(frames[t])
+        # A coarsened grid holds a range of frames per column, so the column is
+        # found rather than looked up. A frame analysed twice (a subset taken
+        # with a repeated index) is one observation, not two.
+        col = int(np.searchsorted(grid, frame, side="right")) - 1
+        if col < 0 or col >= len(grid) or frame in seen:
+            continue
+        seen.add(frame)
+        analysed[col] = True
+        for c in clusters:
+            if len(c) >= 2:
+                occ[len(c) - 2, col] += 1
+    return grid, occ, analysed
+
+
 def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.ndarray, calibration=None) -> str:
     if len(frames) == 0:
         fig = _new_fig(height=3.6)
@@ -310,18 +371,7 @@ def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.nd
         (len(c) for clusters in frames_clusters for c in clusters), default=1
     )
     max_size = max(max_size, 2)
-    grid = _frame_grid(frames)
-    index = {int(f): i for i, f in enumerate(grid)}
-    occ = np.zeros((max_size - 1, max(len(grid), 1)), dtype=float)
-    analysed = np.zeros(max(len(grid), 1), dtype=bool)
-    for t, clusters in enumerate(frames_clusters):
-        col = index.get(int(frames[t])) if t < len(frames) else None
-        if col is None:
-            continue
-        analysed[col] = True
-        for c in clusters:
-            if len(c) >= 2:
-                occ[len(c) - 2, col] += 1
+    grid, occ, analysed = _size_time_grid(frames_clusters, frames, max_size)
     # A column nobody analysed is not a column with no oligomers in it: it is
     # masked, and drawn in the "nothing here" grey.
     data = np.ma.masked_where(np.broadcast_to(~analysed, occ.shape), occ)
@@ -694,8 +744,9 @@ def generate_html_report(
 
     sizes_all = [len(c) for clusters in frames_clusters_full for c in clusters]
     max_size_seen = max(sizes_all) if sizes_all else 1
+    _rep_bound, _rep_free = _free_bound_counts(cache, inter_thresh)
     final_bound_frac = (
-        float(cache.n_bound[-1]) / max(1.0, float(cache.n_bound[-1] + cache.n_free[-1]))
+        float(_rep_bound[-1]) / max(1.0, float(_rep_bound[-1] + _rep_free[-1]))
     )
 
     # ---- lineage analysis ---------------------------------------------------
@@ -727,8 +778,8 @@ def generate_html_report(
     # ---- figures ------------------------------------------------------------
     if verbose:
         print("  rendering figures ...", flush=True)
-    fig_free_bound = _fig_free_bound(cache, calibration)
-    fig_bound_frac = _fig_bound_fraction(cache, calibration)
+    fig_free_bound = _fig_free_bound(cache, calibration, inter_thresh)
+    fig_bound_frac = _fig_bound_fraction(cache, calibration, inter_thresh)
     fig_contacts = _fig_contacts(cache, calibration)
     fig_clusters = _fig_cluster_panels(df_system, calibration)
     fig_hist = _fig_size_histogram(frames_clusters_full)

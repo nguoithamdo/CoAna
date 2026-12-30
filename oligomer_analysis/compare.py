@@ -77,12 +77,18 @@ _RESERVED_COLUMNS = frozenset(DEFAULT_METRICS) | {
 }
 
 
-def _late_mean(x: np.ndarray, last_fraction: float) -> float:
+def _late_window(x: np.ndarray, last_fraction: float) -> np.ndarray:
+    """The tail of the series that `last_fraction` selects."""
     n = len(x)
     if n == 0:
-        return float("nan")
+        return np.asarray(x, dtype=float)
     lo = max(0, n - max(1, int(round(n * last_fraction))))
-    return float(np.mean(x[lo:]))
+    return np.asarray(x, dtype=float)[lo:]
+
+
+def _late_mean(x: np.ndarray, last_fraction: float) -> float:
+    window = _late_window(x, last_fraction)
+    return float(np.mean(window)) if window.size else float("nan")
 
 
 def summarize_cache(
@@ -190,7 +196,17 @@ def summarize_cache(
         row["geweke_z"] = report.geweke_z
         row["relative_drift"] = report.relative_drift
         row["autocorr_time"] = report.autocorr_time
-        row["largest_cluster_sem"] = report.sem_corrected
+        # The error belongs to `largest_cluster_late`, so it is measured on the
+        # same window. Taking it from the convergence report, which reads the
+        # whole series, reported the same error whatever the window was: a
+        # constant final quarter still carried the error of the whole run.
+        late = _late_window(largest, last_fraction)
+        late_report = assess_convergence(
+            cache, "largest_cluster", inter_thresh=inter_thresh,
+            min_size=cluster_min_size, series=late,
+        ) if late.size > 1 else None
+        row["largest_cluster_sem"] = (late_report.sem_corrected if late_report is not None
+                                      else float("nan"))
 
     smap = None
     if species_spec is not None or (cache.meta.get("species")):

@@ -132,7 +132,7 @@ _MUST_SAY = {
     "on_fraction": "lineages",
     "class_a": "aromatic",
     "sem_corrected": "autocorrelation time",
-    "committed": "before the guest arrived",
+    "committed": "while the guest was there",
     "host_growth_during": "peak",
     "exchange_fraction": "Jaccard",
 }

@@ -175,6 +175,15 @@ def save_cache(
     """
     results = sorted(results, key=lambda x: x.frame)
     out_npz = Path(out_npz)
+    parent = out_npz.parent
+    if str(parent) and not parent.exists():
+        # Hours of contact computation must not end in a bare FileNotFoundError
+        # from numpy, which names the file and never the folder that is missing.
+        raise FileNotFoundError(
+            f"the folder for the cache does not exist: {parent}. Create it first "
+            f"(mkdir) or give -o a path inside a folder that exists; the contacts "
+            f"computed for this run cannot be saved anywhere else."
+        )
 
     frames = np.array([r.frame for r in results], dtype=np.int32)
     nintra = np.array([r.nintra for r in results], dtype=np.int32)

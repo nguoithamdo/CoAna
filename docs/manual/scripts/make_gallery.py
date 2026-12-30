@@ -39,8 +39,11 @@ CAPTIONS = {
     "llps": "The dense-phase fraction, and where each fate class spent its time.",
     "hotspots": "Pairs of chains in contact more often inside on-pathway lineages than off-pathway ones.",
     "small_world": "Contact-network snapshots over one oligomer's lifetime.",
-    "alpha_whole_system": "The whole-system view of a 50-chain alpha-synuclein run (2 us).",
-    "alpha_lineage_fate": "Fates in that run: 110 lineages, a handful of which reach the target.",
+    # The three real-run captions are completed from the cache actually given,
+    # because the chain count, the length and the number of lineages were
+    # written out by hand and would describe someone else's run.
+    "alpha_whole_system": "The whole-system view of a real coarse-grained run{detail}.",
+    "alpha_lineage_fate": "Fates in that run{fates}.",
     "alpha_dashboard": "The nine-panel record for its largest oligomer.",
 }
 
@@ -57,7 +60,8 @@ def _save(fig, path: Path, dpi: int, name: str, manifest: Dict[str, dict], *, st
     print(f"  {name}: {'ok' if not problems else 'PROBLEMS: ' + '; '.join(problems)}", flush=True)
 
 
-def draw_all(cache_path: Path, out_dir: Path, dpi: int, alpha_syn: Optional[Path]) -> Dict[str, dict]:
+def draw_all(cache_path: Path, out_dir: Path, dpi: int, alpha_syn: Optional[Path],
+             real_time_per_frame: float = 1.0, real_time_unit: str = "ns") -> Dict[str, dict]:
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest: Dict[str, dict] = {}
     cache = oa.load_cache(str(cache_path))
@@ -121,10 +125,25 @@ def draw_all(cache_path: Path, out_dir: Path, dpi: int, alpha_syn: Optional[Path
 
     if alpha_syn is not None:
         real = oa.load_cache(str(alpha_syn))
-        real_style = PlotCalibration(time_per_frame=1.0, time_unit="ns")
+        # The real cache carries no time step, so the one used for its axes is
+        # the caller's and is named as an assumption in the caption.
+        real_style = PlotCalibration(time_per_frame=real_time_per_frame, time_unit=real_time_unit)
         real_result = oa.build_lineages_from_cache(
             real, inter_thresh=1, cluster_min_size=2,
             target_config=oa.TargetStateConfig(min_size=10, min_duration=5, min_contribution=0.7))
+        n_chains = int(real.cmaps.shape[1])
+        n_frames = int(len(real.frames))
+        span = n_frames * float(real_time_per_frame)
+        span_text = (f"{span / 1000:.1f} us" if real_time_unit == "ns" and span >= 1000
+                     else f"{span:.0f} {real_time_unit}")
+        CAPTIONS["alpha_whole_system"] = CAPTIONS["alpha_whole_system"].format(
+            detail=f": {n_chains} chains, {n_frames} analysed frames ({span_text} at "
+                   f"{real_time_per_frame:g} {real_time_unit} per frame)")
+        n_lineages = len(real_result.lineages)
+        n_on = sum(1 for lin in real_result.lineages if getattr(lin, "classification", "") == "on-pathway")
+        CAPTIONS["alpha_lineage_fate"] = CAPTIONS["alpha_lineage_fate"].format(
+            fates=f": {n_lineages} lineages, {n_on} of them on-pathway")
+
         fig, _, _ = lineage_plots.plot_whole_system_background(real, real_result, calibration=real_style)
         _save(fig, out_dir / "alpha_whole_system.png", dpi, "alpha_whole_system", manifest)
 
@@ -149,8 +168,12 @@ def main() -> int:
     ap.add_argument("out_dir", type=Path)
     ap.add_argument("--dpi", type=int, default=300)
     ap.add_argument("--alpha-syn", type=Path, default=None)
+    ap.add_argument("--real-time-per-frame", type=float, default=1.0,
+                    help="time per analysed frame of the real cache, for its axes and caption")
+    ap.add_argument("--real-time-unit", default="ns")
     args = ap.parse_args()
-    manifest = draw_all(args.cache, args.out_dir, args.dpi, args.alpha_syn)
+    manifest = draw_all(args.cache, args.out_dir, args.dpi, args.alpha_syn,
+                        args.real_time_per_frame, args.real_time_unit)
     bad = {k: v["problems"] for k, v in manifest.items() if v["problems"]}
     print(f"{len(manifest)} figures, {len(bad)} with layout problems")
     return 1 if bad else 0

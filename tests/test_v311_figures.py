@@ -718,6 +718,25 @@ def test_a_single_size_still_gets_integer_ticks():
     plt.close(fig)
 
 
+@pytest.mark.parametrize("normalise", [None, "row", "all"])
+def test_an_invalid_cell_does_not_take_the_real_observations_with_it(normalise):
+    """One infinite cell must lose only itself, whatever the normalisation."""
+    from oligomer_analysis.monitor import _transition_prob_matrix
+
+    T = np.array([[0.0, 0.0, 0.0], [0.0, 1.0, np.inf], [0.0, 2.0, 3.0]])
+    M = _transition_prob_matrix(T, normalise)
+    kept = np.isfinite(M) & (M > 0)
+    assert kept.sum() == 3, f"{3 - int(kept.sum())} real observations were erased by the invalid cell"
+    assert not np.isfinite(M[1, 2]), "the invalid cell must stay invalid"
+    if normalise == "row":
+        assert M[2, 1] == pytest.approx(0.4) and M[2, 2] == pytest.approx(0.6)
+        assert M[1, 1] == pytest.approx(1.0), "the row with the invalid cell is normalised on what is left"
+    elif normalise == "all":
+        assert M[1, 1] == pytest.approx(1 / 6) and M[2, 2] == pytest.approx(0.5)
+    else:
+        assert M[1, 1] == 1.0 and M[2, 2] == 3.0
+
+
 def test_an_infinite_entry_does_not_break_the_colour_scale():
     T = np.array([[0.0, 0.0, 0.0], [0.0, 1.0, np.inf], [0.0, 2.0, 3.0]])
     monitor.plot_size_transition_matrix(T, show=False)   # must not raise
@@ -1102,10 +1121,13 @@ def test_a_sparse_count_matrix_is_not_called_row_normalised():
 
 
 def test_the_time_grid_does_not_explode_on_one_odd_frame():
-    """One frame off the pattern would otherwise make a grid of 100,000 columns."""
-    from oligomer_analysis.report import _frame_grid
+    """One frame off the pattern must be coarsened, never evenly spaced."""
+    from oligomer_analysis.report import _MAX_GRID_COLUMNS, _frame_grid
 
-    assert len(_frame_grid([0, 1, 100000])) == 3
+    grid = _frame_grid([0, 1, 100000])
+    assert len(grid) <= _MAX_GRID_COLUMNS + 1
+    assert int(grid[-1]) >= 100000, "the axis must still reach the last frame"
+    assert int(grid[1] - grid[0]) > 1, "the step is widened until the grid fits"
     assert list(_frame_grid([10, 0])) == [0, 10]
 
 
@@ -1118,15 +1140,167 @@ def test_the_final_frame_title_refuses_a_time_step_that_is_not_one(run):
 
 
 def test_an_unanalysed_frame_is_not_a_frame_with_nothing_in_it():
-    """A gap in the analysed frames is masked, not drawn as zero."""
-    import base64
-    import re as _re
+    """A gap in the analysed frames is masked, not drawn as zero.
 
-    from oligomer_analysis.report import _fig_size_time_heatmap
+    The frames are 0, 3 and 5: their spacing has a greatest common divisor of
+    one, so the grid holds columns 1, 2 and 4 that nothing was analysed in, and
+    they must be masked. [0, 3] alone would not test anything, because a grid of
+    step three has no column between them.
+    """
+    from oligomer_analysis.report import _size_time_grid
 
-    clusters = [[frozenset({0, 1})], [frozenset({0, 1, 2})]]
-    before = _fig_size_time_heatmap(clusters, np.array([0, 1]))      # no gap
-    after = _fig_size_time_heatmap(clusters, np.array([0, 3]))       # frames 1 and 2 unanalysed
-    assert base64.b64decode(before)[:4] == b"\x89PNG"
-    assert before != after, "a gap in the analysed frames changed nothing in the picture"
-    del _re
+    clusters = [[frozenset({0, 1})], [frozenset({0, 1, 2})], [frozenset({0, 1, 2, 3})]]
+    grid, occ, analysed = _size_time_grid(clusters, np.array([0, 3, 5]), max_size=5)
+    assert list(grid) == [0, 1, 2, 3, 4, 5]
+    assert list(np.flatnonzero(analysed)) == [0, 3, 5], "only the analysed frames are columns with data"
+    assert list(np.flatnonzero(~analysed)) == [1, 2, 4], "the gaps must stay unanalysed"
+    assert occ[:, [1, 2, 4]].sum() == 0, "an unanalysed column holds no observation"
+    assert occ[0, 0] == 1 and occ[1, 3] == 1 and occ[2, 5] == 1
+
+
+# --------------------------------------------------------------------------- #
+# What a fourth review found: irregular time, clipped areas, cross-frame widths
+# --------------------------------------------------------------------------- #
+
+def test_an_irregular_cache_keeps_its_time_coordinates():
+    """Frames 0, 1 and 100000 must not be spaced as if they were regular."""
+    from oligomer_analysis.report import _MAX_GRID_COLUMNS, _frame_grid, _size_time_grid
+
+    frames = np.array([0, 1, 100000])
+    grid = _frame_grid(frames)
+    assert len(grid) <= _MAX_GRID_COLUMNS + 1, "the grid must stay inside its cap"
+    step = int(grid[1] - grid[0])
+    assert step > 1, "an enormous span has to be coarsened, not drawn frame by frame"
+    _, occ, analysed = _size_time_grid([[frozenset({0, 1})]] * 3, frames, max_size=3)
+    columns = list(np.flatnonzero(analysed))
+    # The first two frames fall in the first column; the last sits at the end,
+    # near its own time, not a third of the way along as even spacing would put it.
+    assert columns[0] == 0
+    assert columns[-1] >= len(grid) - 2, "the last frame must stay at the end of the axis"
+    assert int(grid[columns[-1]]) <= 100000 <= int(grid[columns[-1]]) + step
+
+
+def test_a_frame_analysed_twice_is_one_observation():
+    from oligomer_analysis.report import _size_time_grid
+
+    clusters = [[frozenset({0, 1})], [frozenset({0, 1})], [frozenset({0, 1, 2})]]
+    _, occ, _ = _size_time_grid(clusters, np.array([0, 0, 1]), max_size=4)
+    assert occ[0, 0] == 1, "the repeated frame was counted twice"
+
+
+def test_the_report_counts_bound_chains_at_the_threshold_it_names(tmp_path):
+    """The caption names the edge rule, so the counts must use it."""
+    from oligomer_analysis.report import _free_bound_counts
+
+    cache = _cache_with_one_weak_pair()
+    at_one, free_one = _free_bound_counts(cache, 1)
+    at_four, free_four = _free_bound_counts(cache, 4)
+    assert at_one[0] == 4 and free_one[0] == 0
+    assert at_four[0] == 2, "a pair held by one contact is not bound at a threshold of four"
+    assert free_four[0] == 2
+    assert list(at_one) == list(np.asarray(cache.n_bound)), "threshold 1 is the cached rule"
+
+
+def _cache_with_one_weak_pair():
+    """Four chains: one strongly held pair, one held by a single contact."""
+    from synthetic import cache_from_cmaps
+
+    cmap = np.zeros((4, 4), dtype=np.int32)
+    cmap[0, 1] = cmap[1, 0] = 9
+    cmap[2, 3] = cmap[3, 2] = 1
+    return cache_from_cmaps([cmap])
+
+
+def test_node_areas_are_rescaled_rather_than_flattened():
+    """A hundred states must still show which ones carry the mass."""
+    n = 99
+    T = np.zeros((n + 2, n + 2))
+    rng = np.random.default_rng(0)
+    for i in range(1, n):
+        T[i, i + 1] = rng.integers(1, 500)
+    fig, ax = plt.subplots(figsize=(7.0, 2.4))
+    monitor._draw_transition_graph(ax, T, thr=0.0)
+    areas = {round(float(s), 2) for c in ax.collections for s in np.atleast_1d(c.get_sizes())}
+    assert len(areas) > 10, f"only {len(areas)} distinct node areas survived the fit to the axis"
+    plt.close(fig)
+
+
+def test_edge_widths_can_be_compared_across_snapshots():
+    """One scale over a strip, so a later frame's thicker edge means more contacts."""
+    from synthetic import cache_from_cmaps
+
+    weak = np.zeros((4, 4), dtype=np.int32)
+    strong = np.zeros((4, 4), dtype=np.int32)
+    for a, b in ((0, 1), (1, 2), (2, 3)):
+        weak[a, b] = weak[b, a] = 1
+        strong[a, b] = strong[b, a] = 20
+    cache = cache_from_cmaps([weak, strong])
+    widths = []
+    for t in (0, 1):
+        fig, ax = plt.subplots()
+        monitor._draw_panel9_style_snapshot_on_ax(
+            ax=ax, cache=cache, members=[0, 1, 2, 3], frame=t, inter_thresh=1,
+            frame_is_index=True, weight_range=(1.0, 20.0))
+        widths.append(max(float(w) for c in ax.collections for w in np.atleast_1d(c.get_linewidths())))
+        plt.close(fig)
+    assert widths[1] > widths[0] * 2, "the same scale must make the stronger frame visibly thicker"
+
+
+def test_a_hidden_axis_keeps_its_offset_text_out_of_the_audit():
+    """Text nobody can see is not a layout problem."""
+    with coana_style():
+        fig, ax = plt.subplots()
+        ax.plot([0, 1], [1e8, 1e8 + 1])
+        ax.set_xlabel("Frame")
+        ax.set_ylabel("Contacts")
+        fig.canvas.draw()
+        ax.yaxis.offsetText.set_fontsize(24)        # stale, and now enormous
+        ax.set_axis_off()
+        assert audit_figure(fig) == [], "an invisible offset was reported as a problem"
+        plt.close(fig)
+
+
+def test_the_late_error_is_measured_on_the_late_window():
+    from oligomer_analysis.compare import _late_window
+
+    x = np.array([1.0, 2.0, 3.0, 10.0, 10.0, 10.0, 10.0])
+    assert list(_late_window(x, 0.25)) == [10.0, 10.0]
+    assert len(_late_window(x, 1.0)) == len(x)
+    assert list(_late_window(np.array([]), 0.5)) == []
+
+
+def test_a_species_cannot_overwrite_a_measurement():
+    from oligomer_analysis.species import colliding_columns, parse_species_spec
+
+    assert parse_species_spec("A:8x12,B:4x6") == [("A", 8, 12), ("B", 4, 6)]
+    assert parse_species_spec("aSyn:295x50") == [("aSyn", 295, 50)]
+    with pytest.raises(ValueError, match="n_segments"):
+        parse_species_spec("segments:8x12,B:4x6")
+    assert colliding_columns("segments") == ["n_segments"]
+    assert colliding_columns("aSyn") == []
+
+
+def test_a_species_name_with_punctuation_is_still_documented():
+    from oligomer_analysis import column_docs
+
+    species = ("A_B", "B-2")
+    for column in ("K_A_B", "K_A_B_sd", "n_B-2_in_hetero", "bound_fraction_A_B", "peak_B-2",
+                   "contacts_A_B_B-2", "n_pure_A_B_clusters"):
+        text = column_docs.describe(column, species=species)
+        assert text != column_docs.UNKNOWN, f"{column} has no description"
+        assert "standard deviation of the partition" not in column_docs.describe("K_A_B", species=species)
+
+
+def test_the_description_parser_cannot_run_away():
+    from oligomer_analysis import column_docs
+
+    assert column_docs.describe("rate_merge" + "_lo" * 1100).startswith("lower end")
+    assert column_docs.describe("x" + "_mean" * 500) == column_docs.UNKNOWN
+
+
+def test_a_missing_output_folder_is_explained(tmp_path):
+    from oligomer_analysis.cache_io import save_cache
+
+    with pytest.raises(FileNotFoundError, match="folder for the cache does not exist"):
+        save_cache(tmp_path / "nope" / "c.npz", results=[], meta={})
+
