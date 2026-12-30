@@ -236,6 +236,46 @@ def test_cli_escapes_file_names_on_a_stream_without_reconfigure(tmp_path, monkey
     assert b"\\u03b1" in raw.getvalue()
 
 
+@pytest.mark.parametrize("command", [["info"], ["species"], ["lineage"]])
+def test_cli_species_commands_on_a_strict_stream_without_reconfigure(tmp_path, monkeypatch, command):
+    import codecs
+    import io
+    import sys
+    from oligomer_analysis.cli import main
+
+    pdb = _centre_only_pdb(tmp_path)
+    cache = tmp_path / "c.npz"
+    cfg = PrecomputeConfig(topology_file=None, traj_file=str(pdb), frames=[0], cutoff_contact=6.5,
+                           intra_exclude=2, species_spec="\u03b1:2x2")
+    precompute_cache_pure(cfg, str(cache), verbose=False)
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", codecs.getwriter("cp1252")(raw, errors="strict"))
+    monkeypatch.chdir(tmp_path)
+    assert main([command[0], str(cache)] + command[1:]) == 0
+    assert b"\\u03b1" in raw.getvalue()
+
+
+def test_console_main_writes_a_table_with_a_greek_species_on_cp1252(tmp_path, monkeypatch):
+    """Tables are the console's job: console_main makes a cp1252 console escape
+    the species name in the partition table instead of stopping."""
+    import io
+    import sys
+    from oligomer_analysis import cli
+
+    pdb = _centre_only_pdb(tmp_path)
+    cache = tmp_path / "c.npz"
+    cfg = PrecomputeConfig(topology_file=None, traj_file=str(pdb), frames=[0], cutoff_contact=6.5,
+                           intra_exclude=2, species_spec="\u03b1:2x2")
+    precompute_cache_pure(cfg, str(cache), verbose=False)
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(sys, "argv", ["coana", "partition", str(cache)])
+    monkeypatch.chdir(tmp_path)
+    assert cli.console_main() == 0
+    stream.flush()
+    assert b"\\u03b1" in stream.buffer.getvalue()
+
+
 def test_cli_escapes_names_even_on_a_utf8_stream(tmp_path, monkeypatch):
     import io
     import sys

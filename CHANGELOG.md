@@ -22,8 +22,8 @@
   cache. It now prints plain ASCII. File and species names in messages are
   written with non-ASCII characters as escapes, and the `coana` command (new
   entry point `console_main`) sets its own console streams to write any other
-  character they cannot encode as an escape. `main()` no longer changes the
-  caller's streams.
+  character they cannot encode, such as a species name in a table, as an
+  escape. `main()` never changes the caller's streams.
 - `transition_counts`: the docstring claimed that every row and column of the
   count matrix balances. Steps from the `solution` state include the unselected
   fragments of splits as well as births, and equal overlaps go to the first

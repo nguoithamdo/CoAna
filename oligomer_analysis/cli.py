@@ -357,7 +357,7 @@ def _cmd_species(args) -> int:
     cache = load_cache(args.cache)
     smap = SpeciesMap.from_cache(cache, spec=args.species)
     print(f"cache   : {printable(args.cache)}")
-    print(f"species : {smap.describe()}  ({smap.n_species} species, {smap.nseg} segments)")
+    print(f"species : {printable(smap.describe())}  ({smap.n_species} species, {smap.nseg} segments)")
 
     size_species = args.size_species.split(",") if args.size_species else None
     df = composition_timeseries(
@@ -427,7 +427,7 @@ def _cmd_partition(args) -> int:
     cache = load_cache(args.cache)
     smap = _species_map(cache, args.species)
     print(f"cache   : {printable(args.cache)}")
-    print(f"species : {smap.describe()}")
+    print(f"species : {printable(smap.describe())}")
 
     summary = partition_summary(
         cache, smap, inter_thresh=args.inter_thresh, min_size=args.min_size,
@@ -632,7 +632,7 @@ def _cmd_lineage(args) -> int:
     smap = None
     if args.species or cache.meta.get("species"):
         smap = _species_map(cache, args.species)
-        print(f"species : {smap.describe()}")
+        print(f"species : {printable(smap.describe())}")
 
     result = build_lineages_from_cache(
         cache,
@@ -1021,7 +1021,7 @@ def _cmd_compare(args) -> int:
     if len(failed):
         print(f"{len(failed)} cache(s) failed:")
         for _, row in failed.iterrows():
-            print(f"  {row['label']}: {row['error']}")
+            print(f"  {printable(row['label'])}: {printable(row['error'])}")
         df = df[df["error"].isna()]
 
     cols = [c for c in ("label", "n_chains", "largest_cluster_late",
@@ -1671,6 +1671,15 @@ def _escape_unencodable_console_output() -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    """Run one ``coana`` command; ``argv`` defaults to ``sys.argv[1:]``.
+
+    File and species names in messages are written with non-ASCII characters
+    as escapes, but tables and reports are written as they are, and the
+    caller's streams are never changed: a stream that cannot encode, say, a
+    Greek species name in a table raises as any ``print`` would. The ``coana``
+    command runs :func:`console_main`, which makes its own console streams
+    escape such characters.
+    """
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["benchmark"]:
         # argparse.REMAINDER cannot capture a leading "--help"; forward verbatim.
