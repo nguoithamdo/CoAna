@@ -246,7 +246,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
         extras.append(f"residue hotspots in {cache.hotspot_maps.shape[0]} block(s)")
     print(f"  extras : {', '.join(extras) if extras else 'none'}")
     print(f"  cutoff : {meta.get('cutoff_contact')} A, intra_exclude={meta.get('intra_exclude')}")
-    print(f"  bound  : final {int(cache.n_bound[-1])}/{int(cache.n_bound[-1] + cache.n_free[-1])} monomers bound")
+    print(f"  bound  : final {int(cache.n_bound[-1])}/{int(cache.n_bound[-1] + cache.n_free[-1])} monomers "
+          f"have at least one contact (Stage A's rule; a Stage B threshold gives fewer)")
     if args.json:
         print(json.dumps(meta, indent=2, default=str))
     return 0

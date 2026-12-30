@@ -156,7 +156,8 @@ def _draw_size_matrix(ax, M_plot, labels, *, normalise, cmap, log_color: bool, c
     # else is positive would draw an all-zero matrix in the lightest blue, which
     # reads as "seen once". Infinities cannot set a colour scale either.
     positive = data[np.isfinite(data) & (data > 0)]
-    data = np.ma.masked_where(~np.isfinite(data) | (data <= 0.0), data)
+    invalid = ~np.isfinite(data)
+    data = np.ma.masked_where(invalid | (data <= 0.0), data)
     if log_color and positive.size:
         vmin, vmax = float(positive.min()), float(positive.max())
         if vmax > vmin:
@@ -169,6 +170,15 @@ def _draw_size_matrix(ax, M_plot, labels, *, normalise, cmap, log_color: bool, c
     shown_cmap = shown_cmap.with_extremes(bad=PALETTE["light_grey"])
     im = ax.imshow(data, origin="lower", cmap=shown_cmap, norm=norm, extent=(lo, hi, lo, hi),
                    interpolation="nearest", aspect="equal")
+    if invalid.any():
+        # Hatch the cells that could not be measured, so they are not read as
+        # cells where the transition never happened. One patch per cell, because
+        # a contour set hides its hatching from anything that checks the figure.
+        from matplotlib.patches import Rectangle
+
+        for i, j in zip(*np.nonzero(invalid)):
+            ax.add_patch(Rectangle((labels[j] - 0.5, labels[i] - 0.5), 1.0, 1.0, fill=False,
+                                   hatch="///", edgecolor=PALETTE["dark_grey"], linewidth=0.0))
     cal = resolve_plot_calibration(calibration)
     from matplotlib.ticker import MaxNLocator, MultipleLocator
 
@@ -185,7 +195,12 @@ def _draw_size_matrix(ax, M_plot, labels, *, normalise, cmap, log_color: bool, c
         cb = fig.colorbar(im, ax=ax, shrink=0.85, pad=0.02)
         label = NORMALISE_LABELS.get(normalise, "Value")
         if np.ma.is_masked(data) and np.ma.getmaskarray(data).any():
-            label += "\n(grey: never observed)"
+            # A cell can be grey for two reasons, and calling both "never
+            # observed" tells a reader that a measurement that failed is
+            # evidence that the transition does not happen. The hatching marks
+            # the invalid ones, and the label says so only when there are any.
+            label += ("\n(grey: never observed; hatched: not measurable)" if invalid.any()
+                      else "\n(grey: never observed)")
         cb.set_label(label)
         cb.outline.set_linewidth(0.5)
     return im
@@ -353,12 +368,19 @@ def plot_pathway_sizes(
 
 
 def _conditional_transitions(P: np.ndarray) -> np.ndarray:
-    """Row-normalise a transition matrix (counts, joint or conditional) to P(b | a)."""
+    """Row-normalise a transition matrix (counts, joint or conditional) to P(b | a).
+
+    An invalid cell is left out of its row's total and passed through as it is.
+    Summing it in made the whole row NaN and then zero, so one bad cell erased
+    every real transition out of that size -- the matrix was repaired upstream
+    and the network drawn from it was still wrong.
+    """
     P = np.asarray(P, dtype=float)
-    rows = P.sum(axis=1, keepdims=True)
+    finite = np.where(np.isfinite(P), P, 0.0)
+    rows = finite.sum(axis=1, keepdims=True)
     with np.errstate(invalid="ignore", divide="ignore"):
-        Q = np.where(rows > 0, P / np.where(rows > 0, rows, 1.0), 0.0)
-    return Q
+        Q = np.where(rows > 0, finite / np.where(rows > 0, rows, 1.0), 0.0)
+    return np.where(np.isfinite(P), Q, np.nan)
 
 
 def _row_normalised(P: np.ndarray) -> bool:
@@ -372,7 +394,7 @@ def _row_normalised(P: np.ndarray) -> bool:
     monomer or grow past the drawn cap.
     """
     A = np.asarray(P, dtype=float)
-    rows = A.sum(axis=1)
+    rows = np.where(np.isfinite(A), A, 0.0).sum(axis=1)
     live = rows[np.isfinite(rows) & (rows > 0)]
     if live.size < 2 or not np.allclose(live, 1.0, atol=1e-6):
         return False
@@ -389,8 +411,12 @@ def _row_normalised(P: np.ndarray) -> bool:
 def _node_mass(full: np.ndarray, labels: np.ndarray, mode: str) -> np.ndarray:
     """How much traffic each drawn size carries, counted over the whole matrix."""
     full = np.asarray(full, dtype=float)
-    out = np.nan_to_num(full.sum(axis=1))
-    into = np.nan_to_num(full.sum(axis=0))
+    # An invalid cell is skipped, not allowed to make its row and column zero:
+    # nan_to_num after the sum turned the traffic of every size that shares a
+    # row or column with one bad cell into nothing.
+    finite = np.where(np.isfinite(full), full, 0.0)
+    out = finite.sum(axis=1)
+    into = finite.sum(axis=0)
     totals = {"out": out, "in": into, "total": out + into}[mode]
     return totals[labels]
 
@@ -468,7 +494,9 @@ def _draw_size_transition_network(ax, M: np.ndarray, labels: np.ndarray, *, thr:
     for i, a in enumerate(labels):
         for j, b in enumerate(labels):
             prob = float(Q[i, j])
-            if prob <= thr or (a == b and remove_self_loops):
+            # An invalid probability is no edge: NaN compares false against the
+            # threshold, so it would otherwise be drawn with a NaN width.
+            if not np.isfinite(prob) or prob <= thr or (a == b and remove_self_loops):
                 continue
             if a == b and layout == "arc":
                 # An arc from a point to itself has nowhere to go; the stay
@@ -769,14 +797,22 @@ def _frame_title(frame: int, calibration=None) -> str:
     return f"{float(x[0]):g} {cal.time_unit}"
 
 
-def _trajectory_step(frames) -> int:
-    """Trajectory frames between consecutive analysed frames (1 unless strided)."""
+def _trajectory_step(frames) -> Optional[int]:
+    """Trajectory frames per analysed frame, or ``None`` when the sampling is irregular.
+
+    A stride is a single number only when every gap is the same. Taking the
+    smallest gap of an irregular cache (two caches joined, a hand-made subset)
+    turned frames 0, 1 and 100 into a lifetime of three frames and an MSD lag
+    axis of three units, understating the elapsed time a hundredfold. Callers
+    must handle ``None`` rather than multiply by a number that does not exist.
+    """
     frames = np.asarray(frames)
     if frames.size > 1:
         diffs = np.diff(frames.astype(np.int64))
         diffs = diffs[diffs > 0]
         if diffs.size:
-            return int(np.min(diffs))
+            first = int(diffs[0])
+            return first if bool(np.all(diffs == first)) else None
     return 1
 
 
@@ -809,6 +845,10 @@ def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway
         # has no gap of its own to measure, and would otherwise be drawn and
         # annotated as if the trajectory had been analysed frame by frame.
         step = _trajectory_step(cache.frames if np.size(cache.frames) > 1 else frames)
+        if step is None:
+            # Irregular sampling: close the staircase at the last analysed frame
+            # itself rather than invent a step after it.
+            step = int(frames[-1] - frames[-2]) if len(frames) > 1 else 1
         x_end, _ = time_axis([frames[-1] + step], cal)
         # The last point only closes the final step of the staircase; a marker
         # there would claim an observation at a frame the oligomer never saw.
@@ -818,10 +858,13 @@ def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway
         ax.plot(np.append(x, x_end), np.append(sizes, sizes[-1]), drawstyle="steps-post", color=PALETTE["blue"], **tail)
         ax.set_xlabel(xlabel)
         calibrate_size_axis(ax, cal, observed_max=float(np.max(sizes)) if len(sizes) else None, ylabel="Oligomer size (monomers)")
-        # dur counts analysed frames; the axis counts trajectory frames, so a
-        # strided cache needs the step to make the two agree.
-        life = (f"{dur * step} frames" if cal.time_per_frame is None
-                else f"{dur * step * float(cal.time_per_frame):g} {cal.time_unit}")
+        # The lifetime is the span the oligomer was seen over, measured on the
+        # frame numbers themselves: first to last, plus the step that closes the
+        # last state. Multiplying the number of analysed frames by one stride
+        # said three frames for an oligomer seen at frames 0, 1 and 100.
+        spanned = int(frames[-1]) - int(frames[0]) + int(step) if len(frames) else 0
+        life = (f"{spanned} frames" if cal.time_per_frame is None
+                else f"{spanned * float(cal.time_per_frame):g} {cal.time_unit}")
         ax.text(0.98, 0.04, f"lifetime {life}", transform=ax.transAxes, ha="right", va="bottom", fontsize=6)
         return {}
 
@@ -902,7 +945,15 @@ def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway
             dt = float(cal.time_per_frame) if cal.time_per_frame is not None else 1.0
             # lags count analysed-frame steps; on a strided cache one such step
             # is `step` trajectory frames, which is what dt refers to.
-            lag_x = lags * _trajectory_step(frames) * dt
+            step = _trajectory_step(frames)
+            if step is None:
+                # The lags count analysed-frame steps, which are not all the
+                # same length here, so no time axis can be put under them.
+                lag_x = lags
+                irregular_lag = True
+            else:
+                lag_x = lags * step * dt
+                irregular_lag = False
             if not hide_member_curves:
                 for k, curve in enumerate(msd_out["msd_members"]):
                     ax.plot(lag_x, curve, linewidth=0.5, alpha=0.5, color=PALETTE["grey"],
@@ -910,7 +961,8 @@ def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway
             ax.plot(lag_x, msd_out["msd_mean"], color=PALETTE["blue"], label="Member mean", linewidth=1.2)
             if not hide_oligomer_curve:
                 ax.plot(lag_x, msd_out["msd_oligo"], color=PALETTE["vermillion"], label="Oligomer centre", linewidth=1.2)
-            ax.set_xlabel(time_label(cal, lag=True))
+            ax.set_xlabel("Lag (analysed frames, unevenly spaced)" if irregular_lag
+                          else time_label(cal, lag=True))
             ax.set_ylabel("MSD (Å$^2$)")
             from matplotlib.ticker import MaxNLocator
             ax.xaxis.set_major_locator(MaxNLocator(nbins=4))

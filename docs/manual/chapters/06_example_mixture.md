@@ -52,12 +52,14 @@ Every visit a guest chain makes to an assembly is classified by its relation to 
 | incorporated | present when the assembly committed, and still there at the end |
 | catalytic | present at commitment, then left, and the assembly did not shrink afterwards |
 | transient | present at commitment, then left, and the assembly then lost host chains |
-| pre-commitment | gone before commitment, but the assembly grew during the visit |
-| bystander | gone before commitment, or no commitment at all, with little growth |
+| pre-commitment | gone before a commitment that is attributed to the visit, but the assembly grew while it was there |
+| bystander | no commitment attributed to the visit, and little growth |
 | passenger | joined an assembly that had already committed |
-| promoting | the assembly grew during the visit, but never committed |
+| promoting | the assembly grew during the visit, and no commitment is attributed to it |
 
-Every one of these is a rule over reported numbers, and `coana mechanism` prints the reason beside the role, so a reader can disagree with the rule rather than with a verdict. *Catalytic* is a statement about the order of events, not a measured effect on a rate. The distinction between *incorporated* and *catalytic* cannot be drawn from a composition count: both show the guest inside the assembly. It needs the visit history, which is why this command reads the lineage record rather than the contact maps alone.
+**Which commitments count.** By default each visit is followed along the assembly's own branch, and a commitment that begins only after the guest has left is *not* attributed to the visit: it is recorded in `later_commit_idx`, and the visit is still *promoting*. Following the whole lineage instead (`mode="lineage"`) attributes that later commitment, and the same visit becomes *pre-commitment*. The two modes answer different questions, so read `committed` and `later_commit_idx` together rather than either alone.
+
+Every one of these is a rule over reported numbers. `coana mechanism` prints the counts and shares of the roles and the exchange summary; the reason for each individual visit is written to the per-visit CSV (`coana mechanism ... -o residences.csv`), so a reader can disagree with the rule rather than with a verdict. *Catalytic* is a statement about the order of events, not a measured effect on a rate. The distinction between *incorporated* and *catalytic* cannot be drawn from a composition count: both show the guest inside the assembly. It needs the visit history, which is why this command reads the lineage record rather than the contact maps alone.
 
 ## Comparing runs
 

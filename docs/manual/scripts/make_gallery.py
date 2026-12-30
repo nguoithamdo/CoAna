@@ -35,7 +35,9 @@ CAPTIONS = {
     "dashboard": "The nine-panel record of one oligomer: first, largest and last frame.",
     "pathway_sizes": "The size of every tracked oligomer over time.",
     "pathway_heatmap": "One row per oligomer, one column per frame, shaded by size.",
-    "predictors": "Early features against the fate, with the rank correlation.",
+    "predictors": ("Whole-segment features against the highest commitment, with the rank "
+                   "correlation. The features cover each segment's whole life, so this is an "
+                   "association and not a test of early prediction."),
     "llps": "The dense-phase fraction, and where each fate class spent its time.",
     "hotspots": "Pairs of chains in contact more often inside on-pathway lineages than off-pathway ones.",
     "small_world": "Contact-network snapshots over one oligomer's lifetime.",
@@ -64,6 +66,7 @@ def draw_all(cache_path: Path, out_dir: Path, dpi: int, alpha_syn: Optional[Path
              real_time_per_frame: float = 1.0, real_time_unit: str = "ns") -> Dict[str, dict]:
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest: Dict[str, dict] = {}
+    real_facts: Dict[str, object] = {}
     cache = oa.load_cache(str(cache_path))
     style = PlotCalibration(time_per_frame=0.5, time_unit="ns")
     result = oa.build_lineages_from_cache(
@@ -133,16 +136,22 @@ def draw_all(cache_path: Path, out_dir: Path, dpi: int, alpha_syn: Optional[Path
             target_config=oa.TargetStateConfig(min_size=10, min_duration=5, min_contribution=0.7))
         n_chains = int(real.cmaps.shape[1])
         n_frames = int(len(real.frames))
-        span = n_frames * float(real_time_per_frame)
-        span_text = (f"{span / 1000:.1f} us" if real_time_unit == "ns" and span >= 1000
-                     else f"{span:.0f} {real_time_unit}")
+        # The elapsed time is the first frame to the last, which is what the
+        # axis shows. Multiplying by the number of analysed frames gave three
+        # nanoseconds for a run plotted over ten.
+        span = (int(real.frames[-1]) - int(real.frames[0])) * float(real_time_per_frame) if n_frames else 0.0
+        span_text = (f"{span / 1000:.2f} us" if real_time_unit == "ns" and span >= 1000
+                     else f"{span:g} {real_time_unit}")
         CAPTIONS["alpha_whole_system"] = CAPTIONS["alpha_whole_system"].format(
-            detail=f": {n_chains} chains, {n_frames} analysed frames ({span_text} at "
-                   f"{real_time_per_frame:g} {real_time_unit} per frame)")
+            detail=f": {n_chains} chains, {n_frames} analysed frames spanning {span_text} at "
+                   f"{real_time_per_frame:g} {real_time_unit} per trajectory frame")
         n_lineages = len(real_result.lineages)
         n_on = sum(1 for lin in real_result.lineages if getattr(lin, "classification", "") == "on-pathway")
         CAPTIONS["alpha_lineage_fate"] = CAPTIONS["alpha_lineage_fate"].format(
             fates=f": {n_lineages} lineages, {n_on} of them on-pathway")
+        real_facts.update(n_chains=n_chains, n_frames=n_frames, span=span, time_unit=real_time_unit,
+                          time_per_frame=float(real_time_per_frame), span_text=span_text,
+                          n_lineages=n_lineages, n_on_pathway=n_on)
 
         fig, _, _ = lineage_plots.plot_whole_system_background(real, real_result, calibration=real_style)
         _save(fig, out_dir / "alpha_whole_system.png", dpi, "alpha_whole_system", manifest)
@@ -159,6 +168,8 @@ def draw_all(cache_path: Path, out_dir: Path, dpi: int, alpha_syn: Optional[Path
         _save(out["figure"], out_dir / "alpha_dashboard.png", dpi, "alpha_dashboard", manifest)
 
     (out_dir / "gallery.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    if real_facts:
+        (out_dir / "real_run.json").write_text(json.dumps(real_facts, indent=1), encoding="utf-8")
     return manifest
 
 

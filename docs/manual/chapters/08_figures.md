@@ -81,7 +81,7 @@ The columns are a regular time grid rather than "the frames that happen to hold 
 
 {{figure: predictors}}
 
-Do early features predict the fate? Each point is one segment, and each panel is one of its features against its highest future commitment: the largest fraction of the segment's own chains that later sit in one target-size oligomer. Spearman's rank correlation and the number of segments are printed on the panel, because a correlation computed from a handful of them is not evidence.
+Which features go with commitment? Each point is one segment, and each panel is one of its features against its highest commitment: the largest fraction of the segment's own chains that sit together in one target-size oligomer, which is 1 for a segment that is itself a target. The features shown here are measured over the segment's whole life, not over an early window, so a correlation on this figure is an association and not a demonstration that early information predicts a later outcome. For prediction, compute the features inside a stated early window and keep the outcome outside it. Spearman's rank correlation and the number of segments are printed on each panel, because a correlation computed from a handful of them is not evidence.
 
 {{figure: llps}}
 

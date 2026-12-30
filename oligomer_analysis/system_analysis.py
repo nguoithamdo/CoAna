@@ -16,16 +16,22 @@ def _pathway_get(pathway, key):
     return getattr(pathway, key) if hasattr(pathway, key) else pathway[key]
 
 
-def build_system_summary_dataframe(cache, frames_clusters: Sequence[Sequence[frozenset]], *, cluster_min_size: int = 2) -> pd.DataFrame:
+def build_system_summary_dataframe(cache, frames_clusters: Sequence[Sequence[frozenset]], *,
+                                   cluster_min_size: int = 2, inter_thresh: int = 1) -> pd.DataFrame:
     """Build a per-frame whole-system summary table.
 
     Clusters are counted only when size >= ``cluster_min_size``. Monomers remain available
-    through the separate ``n_free_monomers`` and ``n_bound_monomers`` columns.
+    through the separate ``n_free_monomers`` and ``n_bound_monomers`` columns, counted at
+    ``inter_thresh`` so that they agree with the clusters in the same row: with the cached
+    counts a frame could show no oligomers and every chain bound.
 
     The dataframe exposes both the concise contact column names used in the package
     (``inter_contacts``, ``total_contacts``, ``intra_contacts``) and the explicit notebook-
     friendly aliases (``ninter_contacts``, ``ntotal_contacts``, ``nintra_contacts``).
     """
+    from .metrics import free_bound_counts
+
+    n_bound_at, n_free_at = free_bound_counts(cache, inter_thresh)
     rows = []
     for i, clusters in enumerate(frames_clusters):
         oligomers = filter_clusters_by_size(clusters, min_size=cluster_min_size)
@@ -38,8 +44,8 @@ def build_system_summary_dataframe(cache, frames_clusters: Sequence[Sequence[fro
             "n_clusters": int(len(oligomers)),
             "largest_cluster": int(max(sizes)) if sizes else 0,
             "mean_cluster_size": float(np.mean(sizes)) if sizes else 0.0,
-            "n_free_monomers": int(cache.n_free[i]),
-            "n_bound_monomers": int(cache.n_bound[i]),
+            "n_free_monomers": int(n_free_at[i]),
+            "n_bound_monomers": int(n_bound_at[i]),
             "total_contacts": total_contacts,
             "inter_contacts": inter_contacts,
             "intra_contacts": intra_contacts,

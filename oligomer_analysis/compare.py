@@ -151,7 +151,10 @@ def summarize_cache(
         ],
         dtype=float,
     )
-    n_bound = np.asarray(cache.n_bound, dtype=float)
+    from .metrics import free_bound_counts
+
+    # At the threshold this summary was asked for, not Stage A's.
+    n_bound = free_bound_counts(cache, inter_thresh)[0].astype(float)
 
     row: Dict[str, object] = {
         "label": label,
@@ -173,8 +176,21 @@ def summarize_cache(
     # was meant to label. group_summary also excludes metric names from its
     # pooling check, so such a descriptor would never be reported as mixed.
     # None of that is recoverable downstream, so it is refused here.
+    # The species columns are written further down, so they are worked out
+    # here: a descriptor called K_A used to be merged and then replaced by the
+    # partition coefficient of species A, with no sign in the file that the
+    # condition label had ever been there.
+    reserved_species = set()
+    if species_spec is not None or cache.meta.get("species"):
+        from .species import SpeciesMap, species_columns
+
+        try:
+            names = SpeciesMap.from_cache(cache, spec=species_spec).names
+        except Exception:
+            names = []
+        reserved_species = set(species_columns(names, "compare"))
     collisions = sorted(
-        k for k in (descriptors or {}) if k in row or k in _RESERVED_COLUMNS
+        k for k in (descriptors or {}) if k in row or k in _RESERVED_COLUMNS or k in reserved_species
     )
     if collisions:
         raise ValueError(

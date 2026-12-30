@@ -41,7 +41,7 @@ The last two deserve their names. In a dense system, chains are exchanged betwee
 
 ## Lineage
 
-A **lineage** is a root and everything that descended from it: the oligomer identities connected by events, taken forward in time. A root is a cluster of the first analysed frame, or an oligomer that was born later.
+A **lineage** is a connected component of the segment graph: the oligomer identities joined by events, in both directions. A root is a cluster of the first analysed frame, or an oligomer that was born later. A lineage is not one root's descendants, because a merge joins two roots' histories into one component.
 
 A lineage is a connected component of the segment graph, so every segment belongs to exactly one of them. When two roots merge, their segments end up in the *same* lineage; that is why a lineage can have several roots, and why the number of lineages is smaller than the number of roots. CoAna reports both.
 
@@ -49,11 +49,17 @@ A lineage is a connected component of the segment graph, so every segment belong
 
 A fate is assigned relative to a **target state** the user defines: a segment that reaches `min_size` chains in at least one frame and that lasts at least `min_duration` frames. The size does not have to be held for those frames; the duration is the segment's own lifetime.
 
-With the target defined, a lineage is
+The **contribution score** is the largest fraction of one of the lineage's own oligomers whose chains are later found together inside a target oligomer. The denominator is the lineage's own size, not the target's, so a dimer that joins a 20-mer and stays scores 1.
 
-- **on-pathway** when at least `min_contribution` (0.70 by default) of one of its own oligomers' chains is later found together inside a target oligomer. The denominator is the lineage's own size, not the target's, so a dimer that joins a 20-mer and stays counts as on-pathway,
-- **off-pathway** when its contribution never exceeds `off_path_contribution_threshold` (0.30 by default),
-- **uncertain** in between, or when the run ended before the question could be settled.
+The score is not the whole rule. With the target defined, a lineage is
+
+- **on-pathway** when a segment of it is itself a target, whatever the score; or when the score reaches `min_contribution` (0.70 by default) **and** the trap score is below 0.70, so an oligomer that merely sat beside the target while oscillating is not called productive,
+- **off-pathway** when the score never exceeds `off_path_contribution_threshold` (0.30 by default) **and** the lineage is also short-lived (shorter than `min_duration`), trapped (trap score 0.50 or more) or not growing (growth score 0.05 or less). A low score on its own is not enough,
+- **uncertain** otherwise: between the thresholds, or low-scoring without any of those three signs, or when the run ended before the question could be settled.
+
+Two lineages with the same contribution can therefore end up with different fates. A three-frame lineage held at size 2 is off-pathway, while one that grows 2, 2, 3 is uncertain, because the second is growing.
+
+This is the fate of the **lineage**. A root's fate in `--target-roots` is a different question, asked forward from that root alone, and the two can disagree: both lineages above have uncertain roots.
 
 The thresholds are deliberately separated by a gap. An analysis in which most lineages come out *uncertain* is telling you that the run is too short, or the target too demanding, for the question being asked.
 

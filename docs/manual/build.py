@@ -54,6 +54,9 @@ class Runner:
     def __init__(self, work: Path, python: str) -> None:
         self.work = work
         self.python = python
+        # When this build began, so the column reference can tell the tables it
+        # wrote from any left behind by an earlier --keep build.
+        self.started = time.time()
         self.out = work / "out"
         self.data = work / "data"
         self.figures = work / "figures"
@@ -383,10 +386,17 @@ def real_run_figures(run: Runner) -> str:
     names = ["alpha_whole_system", "alpha_lineage_fate", "alpha_dashboard"]
     if not all((run.figures / f"{n}.png").exists() for n in names):
         return ""
+    facts = {}
+    record = run.figures / "real_run.json"
+    if record.exists():
+        facts = json.loads(record.read_text(encoding="utf-8"))
+    # Written from the cache the build was given. The sentence used to state 50
+    # chains and 2 us whatever cache that was.
+    described = (f"a coarse-grained run of {facts['n_chains']} chains spanning {facts['span_text']} "
+                 f"({facts['n_frames']} analysed frames)" if facts else "a real coarse-grained run")
     lines = ["## Figures from a real run", "",
-             "The demo system is small on purpose. The figures below come from a 50-chain "
-             "\u03b1-synuclein Martini run of 2 \u00b5s, where there are enough oligomers for the "
-             "drawing choices to matter.", ""]
+             f"The demo system is small on purpose. The figures below come from {described}, where "
+             "there are enough oligomers for the drawing choices to matter.", ""]
     for name in names:
         lines += [render_figure(run, name), ""]
     return "\n".join(lines).rstrip()
@@ -450,14 +460,14 @@ def _species_of_run(run: "Runner") -> tuple:
         cache = run.out / "mixture.npz"
         if not cache.exists():
             return ()
-        meta = load_cache(str(cache)).meta.get("species")
-        if isinstance(meta, dict):
-            return tuple(meta.get("names") or ())
-        if isinstance(meta, str) and meta:
-            return tuple(part.split(":")[0] for part in meta.split(","))
-    except Exception:
-        pass
-    return ()
+        # The cache knows its own names, in every metadata shape Stage A has
+        # written. Reading the raw metadata here understood two shapes and not
+        # the one the package actually stores, so the species descriptions were
+        # never used in a normal build.
+        return tuple(load_cache(str(cache)).species_names or ())
+    except Exception as exc:                      # pragma: no cover - diagnostics
+        print(f"  (could not read the species of {cache}: {exc})", flush=True)
+        return ()
 
 
 def columns_reference(run: Runner) -> str:
@@ -467,8 +477,12 @@ def columns_reference(run: Runner) -> str:
 
     from oligomer_analysis import column_docs
 
-    paths = sorted(list(run.out.glob("*.csv")) + list((run.out / "net").glob("*.csv")),
-                   key=lambda p: (p.parent != run.out, p.name))
+    paths = sorted((p for p in run.out.rglob("*.csv") if p.is_file()),
+                   key=lambda p: (p.parent != run.out, str(p.relative_to(run.out))))
+    # A --keep build can hold a table from an earlier recipe. Only the files
+    # this build wrote are described, or the reference documents a table the
+    # commands shown no longer produce.
+    paths = [p for p in paths if p.stat().st_mtime >= run.started]
     if not paths:
         return "The example wrote no tables, so this reference is empty."
     species = _species_of_run(run)
@@ -480,7 +494,7 @@ def columns_reference(run: Runner) -> str:
         lines[0] += f" The example's species are {', '.join('`' + s + '`' for s in species)}."
     for path in paths:
         df = pd.read_csv(path)
-        name = path.name if path.parent == run.out else f"net/{path.name}"
+        name = str(path.relative_to(run.out)).replace("\\", "/")
         lines.append(f"### `{name}`")
         lines.append("")
         lines.append(f"{len(df)} rows, {len(df.columns)} columns.")
@@ -621,6 +635,10 @@ def build_pdf(markdown: Path, work: Path, out_pdf: Path, metadata: Path) -> None
         raise RuntimeError(f"pandoc failed:\n{proc.stdout}\n{proc.stderr}")
 
 
+#: Written into the build folder, so a later run knows it may delete it.
+MARKER = ".coana-manual-build"
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--work", type=Path, default=HERE / "_build", help="build directory")
@@ -634,21 +652,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # Resolved, or a relative --work would let absolute paths through the
     # rewriting (coana writes what it resolved) and into the page.
     work: Path = args.work.resolve()
+    # Nothing is deleted, and no marker written, until the folder is known to be
+    # this script's. The earlier check ran only without --keep, so the error
+    # message's own advice ("pass --keep") claimed the folder and let the next
+    # build delete it whole.
+    marker = work / MARKER
+    if work.exists() and any(work.iterdir()) and not marker.exists():
+        raise SystemExit(
+            f"--work {work} is not empty and is not a build folder of this manual "
+            f"(no {MARKER} in it). Point --work at a new or empty folder, or delete "
+            f"that one yourself; neither --keep nor anything else will write into it."
+        )
     if work.exists() and not args.keep:
-        # Only a folder this script made is deleted. `--work ~/Documents` used
-        # to be emptied without a word; now it has to be a build of the manual,
-        # which the marker file says, or empty.
-        marker = work / ".coana-manual-build"
-        own = work == (HERE / "_build").resolve()
-        if not own and not marker.exists() and any(work.iterdir()):
-            raise SystemExit(
-                f"--work {work} is not empty and is not a build folder of this manual "
-                f"(no {marker.name} in it). Point --work at a new folder, delete that one "
-                f"yourself, or pass --keep to build inside it as it is."
-            )
         shutil.rmtree(work)
     work.mkdir(parents=True, exist_ok=True)
-    (work / ".coana-manual-build").write_text(
+    marker.write_text(
         "This folder is rebuilt by docs/manual/build.py and holds nothing else.\n", encoding="utf-8")
     # --keep must not leave yesterday's figures behind: a real-run figure from
     # an earlier --alpha-syn build would otherwise be embedded by a build that

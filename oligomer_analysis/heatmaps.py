@@ -91,8 +91,12 @@ def plot_pathway_presence_heatmap_safe(
         print("No pathways met the lifetime filter.")
         return None, None, None, [], []
 
+    # The display label may be the identity label itself, when the caller gave
+    # only the three documented columns. Grouping by the same name twice made
+    # reset_index refuse to insert it, so the documented minimum input crashed.
+    group_cols = ["label"] if label_column == "label" else ["label", label_column]
     pathway_stats = (
-        df.groupby(["label", label_column], dropna=False)
+        df.groupby(group_cols, dropna=False)
         .agg(duration=("frame", "nunique"), max_size=("size", "max"), mean_size=("size", "mean"))
         .reset_index()
         .sort_values(["duration", "max_size", "mean_size"], ascending=False)

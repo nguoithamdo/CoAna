@@ -1001,18 +1001,24 @@ def test_the_final_frame_title_takes_its_unit_from_the_calibration(run):
     assert title == f"Final frame ({last * 0.5:g} ns (sim))"
 
 
-def test_the_column_edges_centre_a_column_on_its_tick(run):
-    from oligomer_analysis.report import _column_edges
+def test_a_column_covers_the_interval_it_was_measured_in(run):
+    """The bins are assigned and drawn on the same edges."""
+    from oligomer_analysis.report import _bin_extent, _grid_step, _size_time_grid
 
     cache, _, _ = run
-    lo, hi = _column_edges(cache.frames)
-    step = float(np.diff(np.asarray(cache.frames, dtype=float)).min())
-    assert lo == pytest.approx(float(cache.frames[0]) - 0.5 * step)
-    assert hi == pytest.approx(float(cache.frames[-1]) + 0.5 * step)
-    # One frame has no spacing of its own, so the time step supplies it.
-    one = _column_edges([4], PlotCalibration(time_per_frame=2.0))
-    assert one == (pytest.approx(7.0), pytest.approx(9.0))
-
+    grid, _occ, analysed, n_obs = _size_time_grid([[] for _ in cache.frames], cache.frames, 3)
+    step = _grid_step(grid)
+    lo, hi = _bin_extent(grid)
+    assert lo == float(grid[0]), "the axis starts at the left edge of the first bin"
+    assert hi == float(int(grid[-1]) + step), "and ends at the right edge of the last"
+    assert int(n_obs.sum()) == len(set(int(f) for f in cache.frames))
+    # Every analysed frame falls inside the bin it was counted in.
+    for t_idx, frame in enumerate(cache.frames):
+        col = int((int(frame) - int(grid[0])) // step)
+        assert int(grid[col]) <= int(frame) < int(grid[col]) + step
+    assert _bin_extent([]) == (0.0, 1.0)
+    one = _bin_extent([4], PlotCalibration(time_per_frame=2.0))
+    assert one == (8.0, 10.0), "a single frame still spans one column"
 
 def test_a_snapshot_strip_reads_in_physical_time(run):
     """plot_small_world_range takes a calibration, so its titles can show time."""
@@ -1150,11 +1156,12 @@ def test_an_unanalysed_frame_is_not_a_frame_with_nothing_in_it():
     from oligomer_analysis.report import _size_time_grid
 
     clusters = [[frozenset({0, 1})], [frozenset({0, 1, 2})], [frozenset({0, 1, 2, 3})]]
-    grid, occ, analysed = _size_time_grid(clusters, np.array([0, 3, 5]), max_size=5)
+    grid, occ, analysed, n_obs = _size_time_grid(clusters, np.array([0, 3, 5]), max_size=5)
     assert list(grid) == [0, 1, 2, 3, 4, 5]
     assert list(np.flatnonzero(analysed)) == [0, 3, 5], "only the analysed frames are columns with data"
     assert list(np.flatnonzero(~analysed)) == [1, 2, 4], "the gaps must stay unanalysed"
     assert occ[:, [1, 2, 4]].sum() == 0, "an unanalysed column holds no observation"
+    assert list(n_obs) == [1, 0, 0, 1, 0, 1], "one analysed frame per column, and none in the gaps"
     assert occ[0, 0] == 1 and occ[1, 3] == 1 and occ[2, 5] == 1
 
 
@@ -1171,21 +1178,26 @@ def test_an_irregular_cache_keeps_its_time_coordinates():
     assert len(grid) <= _MAX_GRID_COLUMNS + 1, "the grid must stay inside its cap"
     step = int(grid[1] - grid[0])
     assert step > 1, "an enormous span has to be coarsened, not drawn frame by frame"
-    _, occ, analysed = _size_time_grid([[frozenset({0, 1})]] * 3, frames, max_size=3)
+    _, occ, analysed, n_obs = _size_time_grid([[frozenset({0, 1})]] * 3, frames, max_size=3)
     columns = list(np.flatnonzero(analysed))
     # The first two frames fall in the first column; the last sits at the end,
     # near its own time, not a third of the way along as even spacing would put it.
     assert columns[0] == 0
     assert columns[-1] >= len(grid) - 2, "the last frame must stay at the end of the axis"
-    assert int(grid[columns[-1]]) <= 100000 <= int(grid[columns[-1]]) + step
+    assert int(grid[columns[-1]]) <= 100000 < int(grid[columns[-1]]) + step
+    # Every frame holds one dimer, so every analysed column must say one dimer,
+    # however many frames the bin happens to hold.
+    assert [float(v) for v in occ[0][analysed]] == [1.0, 1.0], "a busier bin was drawn darker"
+    assert int(n_obs.sum()) == 3
 
 
 def test_a_frame_analysed_twice_is_one_observation():
     from oligomer_analysis.report import _size_time_grid
 
     clusters = [[frozenset({0, 1})], [frozenset({0, 1})], [frozenset({0, 1, 2})]]
-    _, occ, _ = _size_time_grid(clusters, np.array([0, 0, 1]), max_size=4)
+    _, occ, _analysed, n_obs = _size_time_grid(clusters, np.array([0, 0, 1]), max_size=4)
     assert occ[0, 0] == 1, "the repeated frame was counted twice"
+    assert int(n_obs[0]) == 1, "the repeated frame is one observation"
 
 
 def test_the_report_counts_bound_chains_at_the_threshold_it_names(tmp_path):
@@ -1303,4 +1315,172 @@ def test_a_missing_output_folder_is_explained(tmp_path):
 
     with pytest.raises(FileNotFoundError, match="folder for the cache does not exist"):
         save_cache(tmp_path / "nope" / "c.npz", results=[], meta={})
+
+
+# --------------------------------------------------------------------------- #
+# What a fifth review found: the fixes that were not finished
+# --------------------------------------------------------------------------- #
+
+def test_a_busier_bin_is_not_drawn_as_more_oligomers():
+    """A coarsened column reports what a frame held, not what the bin summed to."""
+    from oligomer_analysis.report import _size_time_grid
+
+    frames = np.array([0, 31, 100000])
+    _, occ, analysed, n_obs = _size_time_grid([[frozenset({0, 1})]] * 3, frames, max_size=2)
+    assert list(n_obs[analysed]) == [2, 1], "the first bin holds two analysed frames"
+    assert [float(v) for v in occ[0][analysed]] == [1.0, 1.0], "sampling density was read as abundance"
+
+
+def test_a_frame_is_drawn_in_the_bin_it_was_counted_in():
+    """The same edges decide the column and the picture."""
+    from oligomer_analysis.report import _bin_extent, _frame_grid, _grid_step
+
+    grid = _frame_grid(np.array([0, 31, 100000]))
+    step = _grid_step(grid)
+    lo, hi = _bin_extent(grid)
+    assert lo == float(grid[0]) and hi == float(int(grid[-1]) + step)
+    for frame in (0, 31, 100000):
+        col = int((frame - int(grid[0])) // step)
+        left = lo + col * step
+        assert left <= frame < left + step, f"frame {frame} is drawn outside its own column"
+
+
+def test_an_invalid_cell_does_not_delete_a_real_transition():
+    """The network drawn from a repaired matrix must keep its observations."""
+    T = np.array([[0, 0, 0], [0, np.inf, 2], [0, 3, 0]], dtype=float)
+    for mode in (None, "all", "row"):
+        M = monitor._transition_prob_matrix(T, mode)
+        Q = monitor._conditional_transitions(M)
+        assert Q[1, 2] == pytest.approx(1.0), f"the 1 -> 2 step vanished with normalise={mode}"
+        assert not np.isfinite(Q[1, 1]), "the invalid cell must stay invalid"
+        mass = monitor._node_mass(M, np.array([1, 2]), "total")
+        assert float(mass[0]) > 0 and float(mass[1]) > 0, "a size lost all its traffic to one bad cell"
+
+
+def test_an_invalid_probability_draws_no_edge():
+    T = np.array([[0, 0, 0], [0, np.inf, 2], [0, 3, 0]], dtype=float)
+    fig, ax = plt.subplots()
+    monitor._draw_transition_graph(ax, T, thr=0.0)
+    widths = [float(w) for c in ax.collections for w in np.atleast_1d(c.get_linewidths())]
+    assert widths and all(np.isfinite(widths)), "an invalid probability became an edge width"
+    plt.close(fig)
+
+
+def test_an_unmeasurable_cell_is_not_called_never_observed():
+    T = np.array([[0, 0, 0], [0, np.inf, 2], [0, 3, 0]], dtype=float)
+    monitor.plot_size_transition_matrix(T, min_size=1, show=False)
+    fig = plt.gcf()
+    hatched = [p for p in fig.axes[0].patches if p.get_hatch()]
+    assert len(hatched) == 1, "the unmeasurable cell is not marked apart from an empty one"
+    assert "not measurable" in fig.axes[-1].get_ylabel()
+    plt.close("all")
+    monitor.plot_size_transition_matrix(np.array([[0, 0, 0], [0, 1, 2], [0, 3, 0]], dtype=float),
+                                        min_size=1, show=False)
+    assert "not measurable" not in plt.gcf().axes[-1].get_ylabel(), "nothing was unmeasurable here"
+    plt.close("all")
+
+
+def test_a_stride_is_only_claimed_when_the_sampling_is_regular():
+    assert monitor._trajectory_step([0, 5, 10]) == 5
+    assert monitor._trajectory_step([0, 1, 100]) is None, "an irregular cache has no single stride"
+    assert monitor._trajectory_step([7]) == 1
+
+
+def test_every_output_agrees_about_how_many_chains_are_bound():
+    """The report, the campaign table and the whole-system table share one rule."""
+    from oligomer_analysis import compare, system_analysis
+    from oligomer_analysis.metrics import free_bound_counts
+    from oligomer_analysis.report import _free_bound_counts
+    from synthetic import cache_from_cmaps
+
+    cache = cache_from_cmaps([np.array([[0, 1], [1, 0]], dtype=np.int32)])
+    assert list(_free_bound_counts(cache, 4)[0]) == [0]
+    assert list(free_bound_counts(cache, 4)[0]) == [0]
+    row = compare.summarize_cache(cache, inter_thresh=4, include_lineage=False)
+    assert row["bound_fraction_late"] == 0.0, "the campaign table still used the cached rule"
+    df = system_analysis.build_system_summary_dataframe(cache, [[]], inter_thresh=4)
+    assert int(df["n_bound_monomers"][0]) == 0 and int(df["n_clusters"][0]) == 0
+    # And at the cached threshold nothing changes.
+    assert list(free_bound_counts(cache, 1)[0]) == list(np.asarray(cache.n_bound))
+
+
+def test_two_species_cannot_write_each_others_columns():
+    from oligomer_analysis.species import check_species_names, parse_species_spec
+
+    parse_species_spec("tau:1x1,B:1x1")               # a real protein, and no clash
+    parse_species_spec("A_B:1x1,B-2:1x1")
+    for spec in ("A:1x1,A_sd:1x1", "A:1x1,A_B:1x1,B_C:1x1,C:1x1", "A_in_hetero:1x1,free_A:1x1",
+                 "segments:1x1,B:1x1"):
+        with pytest.raises(ValueError, match="cannot be told apart"):
+            parse_species_spec(spec)
+    with pytest.raises(ValueError, match="cannot be told apart"):
+        check_species_names(["A", "A_sd"])
+
+
+def test_a_cache_written_before_the_check_cannot_bypass_it():
+    from oligomer_analysis import species
+    from synthetic import cache_from_cmaps
+
+    cache = cache_from_cmaps([np.array([[0, 1], [1, 0]], dtype=np.int32)])
+    cache.meta["species"] = [dict(name="segments", beads=1, count=2)]
+    with pytest.raises(ValueError, match="cannot be told apart"):
+        species.SpeciesMap.from_cache(cache)
+    with pytest.raises(ValueError, match="cannot be told apart"):
+        species.SpeciesMap(names=["A", "A_sd"], seg_species=np.array([0, 1]))
+
+
+def test_a_descriptor_cannot_be_replaced_by_a_species_column():
+    from oligomer_analysis import compare
+    from synthetic import cache_from_cmaps
+
+    cache = cache_from_cmaps([np.array([[0, 1], [1, 0]], dtype=np.int32)])
+    with pytest.raises(ValueError, match="collide"):
+        compare.summarize_cache(cache, species_spec="A:1x1,B:1x1", descriptors={"K_A": "salt"},
+                                include_lineage=False)
+    row = compare.summarize_cache(cache, species_spec="A:1x1,B:1x1", descriptors={"cond_salt": "150 mM"},
+                                  include_lineage=False)
+    assert row["cond_salt"] == "150 mM"
+
+
+def test_the_report_describes_the_contact_rule_of_its_own_cache(tmp_path):
+    import oligomer_analysis as oa
+    from synthetic import cache_from_cmaps
+
+    cache = cache_from_cmaps([np.array([[0, 5], [5, 0]], dtype=np.int32)])
+    cache.meta.update(contact_mode="min_atom", cutoff_contact=4.5, engine="mdanalysis-2.9")
+    out = tmp_path / "r.html"
+    oa.generate_html_report(cache, out, verbose=False)
+    html = out.read_text(encoding="utf-8")
+    assert "closest atoms" in html, "a closest-atom cache was described as residue centres"
+    assert "centre of geometry (COG)" not in html
+    assert "not this package's CoAnaPure engine" in html
+
+
+def test_the_regeneration_command_carries_every_setting(tmp_path):
+    import oligomer_analysis as oa
+    from synthetic import cache_from_cmaps
+
+    cache = cache_from_cmaps([np.array([[0, 5], [5, 0]], dtype=np.int32)] * 3)
+    out = tmp_path / "r.html"
+    oa.generate_html_report(cache, out, inter_thresh=4, verbose=False,
+                            target_config=oa.TargetStateConfig(min_size=6, min_duration=2,
+                                                               min_contribution=0.6),
+                            calibration={"time_per_frame": 0.5, "time_unit": "ns"})
+    html = out.read_text(encoding="utf-8")
+    for part in ("--inter-thresh 4", "--min-size 6", "--min-duration 2", "--min-contribution 0.6",
+                 "--time-per-frame 0.5"):
+        assert part in html, f"the command cannot reproduce the report without {part}"
+    assert "stage_b" in html, "the Stage B settings are not in the reproducibility section"
+
+
+def test_the_pathway_heatmap_takes_its_documented_minimum_input():
+    import pandas as pd
+
+    from oligomer_analysis.heatmaps import plot_pathway_presence_heatmap_safe
+
+    df = pd.DataFrame({"label": ["L1"] * 3, "frame": [0, 1, 100000], "size": [2, 3, 4]})
+    assert plot_pathway_presence_heatmap_safe(df, show=False)[0] is not None
+    df2 = df.assign(display_label=["oli1"] * 3)
+    assert plot_pathway_presence_heatmap_safe(df2, show=False)[0] is not None
+    plt.close("all")
 

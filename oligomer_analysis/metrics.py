@@ -18,6 +18,31 @@ from .models import ContactCache, Pathway
 _MINIMIZE_VECTORS = None
 _MINIMIZE_VECTORS_TRIED = False
 
+
+def free_bound_counts(cache, inter_thresh: int = 1):
+    """Bound and free chains per frame at ``inter_thresh``.
+
+    Stage A stores one pair of counts, taken with any positive contact, because
+    the threshold is a Stage B choice. Every output that names a threshold has
+    to count again: the report, the campaign table and the whole-system figure
+    each used the cached pair and so disagreed with their own captions, and with
+    each other, as soon as the threshold was above one.
+
+    Returns ``(n_bound, n_free)``, both ``(n_frames,)`` integer arrays.
+    """
+    import numpy as _np
+
+    if int(inter_thresh) <= 1:
+        return _np.asarray(cache.n_bound), _np.asarray(cache.n_free)
+    bound, free = [], []
+    for t in range(len(cache.frames)):
+        edges = _np.asarray(cache.cmaps[t]) >= int(inter_thresh)
+        _np.fill_diagonal(edges, False)
+        is_bound = edges.any(axis=1)
+        bound.append(int(is_bound.sum()))
+        free.append(int(is_bound.size - is_bound.sum()))
+    return _np.asarray(bound), _np.asarray(free)
+
 def _get_minimize_vectors():
     """The minimum-image function, from MDAnalysis or from CoAnaPure.
 

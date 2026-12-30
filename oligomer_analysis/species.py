@@ -93,37 +93,103 @@ def parse_species_spec(spec: str) -> List[Tuple[str, int, int]]:
     names = [n for n, _b, _c in out]
     if len(set(names)) != len(names):
         raise ValueError(f"duplicate species names in spec: {names}")
-    for name in names:
-        clash = colliding_columns(name)
-        if clash:
-            raise ValueError(
-                f"species name {name!r} would produce the column {clash[0]!r}, which already means "
-                f"something else in CoAna's tables, so the real value would be overwritten without a "
-                f"word of warning. Rename the species (for example {name + '1'!r})."
-            )
+    check_species_names(names)
     return out
 
 
-#: Column names a species generates, as a format string each.
-_SPECIES_COLUMNS = (
-    "n_{s}", "peak_{s}", "largest_{s}", "K_{s}", "K_{s}_sd", "K_{s}_host_ranked", "x_{s}",
-    "n_free_{s}", "n_bound_{s}", "bound_fraction_{s}", "n_pure_{s}_clusters", "n_{s}_in_hetero",
-    "n_{s}_at_birth", "contacts_{s}_{s}",
-)
+#: What each table writes for one species, as ``table -> patterns``. A pattern
+#: is formatted with ``s`` for the species name. Only names that meet inside one
+#: table can overwrite each other, so the check is made per table: ``K_tau`` is
+#: a partition coefficient in the campaign table and an autocorrelation time in
+#: the partition table, and neither touches the other.
+_SPECIES_COLUMNS_BY_TABLE = {
+    "species": ("n_bound_{s}", "n_free_{s}", "largest_{s}", "n_pure_{s}_clusters", "n_{s}_in_hetero"),
+    "partition": ("n_{s}", "x_{s}"),
+    "compare": ("bound_fraction_{s}", "K_{s}", "K_{s}_sd", "K_{s}_host_ranked"),
+    "lineages": ("n_{s}", "peak_{s}"),
+    "roots": ("n_{s}_at_birth",),
+    "segment_features": ("n_{s}",),
+}
+
+#: What each of those tables writes whatever the species are. A species column
+#: that lands on one of these replaces a measurement, which is how a species
+#: called ``segments`` overwrote ``n_segments``.
+_FIXED_COLUMNS_BY_TABLE = {
+    "species": ("frame", "n_clusters", "n_hetero_clusters", "largest_size", "largest_score"),
+    "partition": ("frame", "n_clusters", "largest_size", "host"),
+    "compare": ("run", "label", "species", "rank_agreement", "n_frames", "n_segments", "n_events",
+                "n_lineages", "n_roots", "largest_cluster_late", "largest_cluster_sem", "converged",
+                "geweke_z", "relative_drift", "autocorr_time", "bound_fraction_late", "error"),
+    "lineages": ("lineage_id", "classification", "class_label", "target_reached", "n_segments",
+                 "n_events", "max_size", "duration", "start_frame", "end_frame", "is_hetero",
+                 "hetero_fraction", "persistence_score", "growth_score", "contribution_score",
+                 "trap_score", "reversibility_score", "structural_score"),
+    "roots": ("root_id", "lineage_id", "start_idx", "start_frame", "initial_size", "fate",
+              "is_hetero_at_birth", "forward_span", "frames_to_target"),
+    "segment_features": ("segment_id", "lineage_id", "frame", "size", "contact_density",
+                         "mean_degree", "rg"),
+}
+
+
+def species_columns(names, table: str) -> List[str]:
+    """Every column ``table`` writes for these species, in the order written."""
+    made: List[str] = []
+    for pattern in _SPECIES_COLUMNS_BY_TABLE.get(table, ()):  # noqa: B007
+        made.extend(pattern.format(s=n) for n in names)
+    if table == "species":
+        # One column per unordered pair, both names in it.
+        made.extend(f"contacts_{a}_{b}" for i, a in enumerate(names) for b in list(names)[i:])
+    return made
+
+
+def species_column_clashes(names) -> Dict[str, List[str]]:
+    """Columns these species would write twice, per table, with what collides.
+
+    Two things can go wrong, and only one of them was caught before. A species
+    named after a measurement replaces it (``segments`` -> ``n_segments``), and
+    two legitimate species can write each other's columns: ``A`` and ``A_sd``
+    both produce ``K_A_sd``, and with four species ``contacts_A_B_C`` is written
+    by the pair (A, B_C) and again by (A_B, C). Checking each name on its own
+    against a list of documented names saw neither case, and refused ``tau``
+    for a name that only collides in another table.
+    """
+    clashes: Dict[str, List[str]] = {}
+    for table in _SPECIES_COLUMNS_BY_TABLE:
+        made = species_columns(names, table)
+        fixed = set(_FIXED_COLUMNS_BY_TABLE.get(table, ()))
+        seen, bad = set(), []
+        for col in made:
+            if col in fixed:
+                bad.append(f"{col} (a measurement this table already writes)")
+            elif col in seen:
+                bad.append(f"{col} (written twice by these species)")
+            seen.add(col)
+        if bad:
+            clashes[table] = bad
+    return clashes
+
+
+def check_species_names(names) -> None:
+    """Refuse a set of species names whose columns would overwrite each other."""
+    clashes = species_column_clashes(list(names))
+    if clashes:
+        detail = "; ".join(f"in {table}: {', '.join(cols)}" for table, cols in sorted(clashes.items()))
+        raise ValueError(
+            f"these species names cannot be told apart in CoAna's tables ({detail}). The value "
+            f"would be overwritten without a word of warning, so rename the species concerned."
+        )
 
 
 def colliding_columns(name: str) -> List[str]:
-    """Columns this species name would overwrite, in order.
+    """Columns a single species name would overwrite, in order.
 
-    A species called ``segments`` makes ``n_segments``, which a lineage table
-    already writes: the species count silently replaced the number of segments.
-    The check is against the names CoAna documents, which is the list of names
-    that mean something on their own.
+    Kept for one name at a time; :func:`species_column_clashes` checks a whole
+    set, which is what a spec has to pass.
     """
-    from .column_docs import DESCRIPTIONS
-
-    made = {pattern.format(s=name) for pattern in _SPECIES_COLUMNS}
-    return sorted(c for c in made if c in DESCRIPTIONS)
+    out: List[str] = []
+    for table, cols in species_column_clashes([name]).items():
+        out.extend(c.split(" (")[0] for c in cols)
+    return sorted(set(out))
 
 
 def monomer_atom_counts_from_spec(spec: str) -> List[int]:
@@ -166,6 +232,10 @@ class SpeciesMap:
                 f"seg_species references species {hi} but only "
                 f"{len(self.names)} names were given."
             )
+        # Every map passes the name check, however it was built. Checking the
+        # spec alone let a cache written before this version, or a map built in
+        # Python, go on overwriting the columns it collides with.
+        check_species_names(self.names)
 
     # -- constructors ------------------------------------------------------
 

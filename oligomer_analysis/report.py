@@ -159,25 +159,71 @@ def _time(frames, calibration=None):
     return time_axis(frames, calibration)
 
 
-def _free_bound_counts(cache: ContactCache, inter_thresh: int = 1):
-    """Bound and free chains per frame at ``inter_thresh``.
+#: How each contact mode decides that two residues touch, for the report's prose.
+_CONTACT_RULES = {
+    "residue_cog": "centres of geometry of the residue/bead groups",
+    "min_atom": "closest atoms of the residue/bead groups",
+}
 
-    Stage A stores counts for any positive contact. The report draws them under
-    a caption that names the edge rule it was given, so above a threshold of
-    one they have to be counted again: the weakly held pair of the manual's own
-    demo is bound by the cached rule and free at a threshold of four.
+
+def _cal_of(calibration):
+    from .plotting_common import resolve_plot_calibration
+
+    return resolve_plot_calibration(calibration)
+
+
+def _contact_methods_text(meta: dict) -> str:
+    """The contact rule this cache was built with, in words.
+
+    The report used to describe residue centres whatever the cache said, so a
+    closest-atom cache carried a methods section that was simply false.
     """
-    if int(inter_thresh) <= 1:
-        return np.asarray(cache.n_bound), np.asarray(cache.n_free)
-    bound, free = [], []
-    for t in range(len(cache.frames)):
-        cmap = np.asarray(cache.cmaps[t])
-        edges = cmap >= int(inter_thresh)
-        np.fill_diagonal(edges, False)
-        is_bound = edges.any(axis=1)
-        bound.append(int(is_bound.sum()))
-        free.append(int(is_bound.size - is_bound.sum()))
-    return np.asarray(bound), np.asarray(free)
+    mode = str(meta.get("contact_mode", "residue_cog"))
+    cutoff = meta.get("cutoff_contact")
+    if mode == "min_atom":
+        return (f"For every frame, the distance between the closest atoms of each pair of "
+                f"residue/bead groups is computed with periodic-boundary-safe unwrapping; two "
+                f"residues are in contact when that distance is within "
+                f"<strong>{cutoff} &#8491;</strong>.")
+    if mode == "residue_cog":
+        return (f"For every frame, the centre of geometry (COG) of each residue/bead group is "
+                f"computed with periodic-boundary-safe unwrapping; two residues are in contact "
+                f"when their COGs lie within <strong>{cutoff} &#8491;</strong>.")
+    return (f"Two residues are in contact within <strong>{cutoff} &#8491;</strong> under the "
+            f"contact rule <code>{html.escape(mode)}</code> recorded in the cache.")
+
+
+def _engine_methods_text(engine: str) -> str:
+    """What computed Stage A, named from the cache rather than assumed."""
+    if str(engine).startswith("coanapure"):
+        return (f"Stage A was computed by <strong>CoAnaPure</strong> ({html.escape(str(engine))}), "
+                "a pure NumPy/SciPy engine with no MDAnalysis dependency, cross-validated against "
+                "MDAnalysis 2.9 (exact agreement on contact maps, inter-monomer contacts, free/bound "
+                "counts and boxes; segment centres to ~1e-4 &#8491;). See the capabilities appendix "
+                "for the full feature set.")
+    return (f"Stage A was computed by <strong>{html.escape(str(engine) or 'an unrecorded engine')}</strong>, "
+            "which is not this package's CoAnaPure engine, so the capabilities appendix below "
+            "describes CoAnaPure and not the engine that produced this cache.")
+
+
+def _regenerate_command(cache_path, out_html, inter_thresh: int, tc, calibration) -> str:
+    """The command that reproduces this report, with every setting it used."""
+    cal = _cal_of(calibration)
+    parts = [f"coana report {cache_path.name if cache_path else 'cache.npz'}",
+             f"-o {out_html.name}", f"--inter-thresh {int(inter_thresh)}",
+             f"--min-size {int(tc.min_size)}",
+             f"--min-duration {int(tc.min_duration)}",
+             f"--min-contribution {float(tc.min_contribution):g}"]
+    if cal.time_per_frame is not None:
+        parts.append(f"--time-per-frame {float(cal.time_per_frame):g} --time-unit {cal.time_unit}")
+    return " ".join(parts)
+
+
+def _free_bound_counts(cache: ContactCache, inter_thresh: int = 1):
+    """Bound and free chains per frame at ``inter_thresh`` (see metrics)."""
+    from .metrics import free_bound_counts
+
+    return free_bound_counts(cache, inter_thresh)
 
 
 def _fig_free_bound(cache: ContactCache, calibration=None, inter_thresh: int = 1) -> str:
@@ -297,23 +343,6 @@ def _frame_grid(frames) -> np.ndarray:
     return np.arange(int(f[0]), stop, step, dtype=np.int64)
 
 
-def _column_edges(frames, calibration=None):
-    """Outer edges of the time columns, so a column is centred on its tick."""
-    x, _ = _time(frames, calibration)
-    x = np.asarray(x, dtype=float)
-    if x.size == 0:
-        return (0.0, 1.0)
-    if x.size > 1:
-        diffs = np.diff(x)
-        positive = diffs[diffs > 0]
-        step = float(positive.min()) if positive.size else 1.0
-    else:
-        from .plotting_common import resolve_plot_calibration
-
-        step = float(resolve_plot_calibration(calibration).time_per_frame or 1.0)
-    return (float(x[0] - 0.5 * step), float(x[-1] + 0.5 * step))
-
-
 def _final_frame_title(cache, calibration=None) -> str:
     """"Final frame (frame 46)", or "(23 ns)" when a time step was given."""
     from .plotting_common import resolve_plot_calibration
@@ -329,35 +358,60 @@ def _final_frame_title(cache, calibration=None) -> str:
     return f"Final frame ({last * float(cal.time_per_frame):g} {cal.time_unit})"
 
 
-def _size_time_grid(frames_clusters, frames: np.ndarray, max_size: int):
-    """The heatmap's time grid, its oligomer counts and which columns were analysed.
+def _grid_step(grid) -> int:
+    """The width of one column of ``grid``, in frames."""
+    g = np.asarray(grid, dtype=np.int64).ravel()
+    return int(g[1] - g[0]) if g.size > 1 else 1
 
-    Returns ``(grid, occ, analysed)``: the frame numbers of the columns, an
-    ``(max_size - 1, n_columns)`` count of oligomers per size and column, and a
-    flag per column saying whether any frame in it was analysed. Separate from
-    the drawing so that the placement of irregular and repeated frames can be
-    checked without reading pixels.
+
+def _size_time_grid(frames_clusters, frames: np.ndarray, max_size: int):
+    """The heatmap's bins, what was seen in each, and how much was analysed.
+
+    Returns ``(grid, occ, analysed, n_obs)``. ``grid`` holds the **left edge**
+    of each bin in frame numbers, and a bin covers ``[grid[i], grid[i] + step)``
+    -- the same edges the drawing uses, because using a value as a left edge
+    here and as a centre there put frame 31 of a 32-frame bin in the column
+    before its own time. ``occ[size - 2, i]`` is the mean number of oligomers of
+    that size **per analysed frame of the bin**, not the sum: on a coarsened
+    grid a bin holding more frames would otherwise be darker merely for having
+    been sampled more often. ``n_obs`` is how many analysed frames each bin
+    holds, so the sum can still be recovered, and ``analysed`` is ``n_obs > 0``.
     """
     grid = _frame_grid(frames)
-    occ = np.zeros((max(max_size - 1, 1), max(len(grid), 1)), dtype=float)
-    analysed = np.zeros(max(len(grid), 1), dtype=bool)
+    step = _grid_step(grid)
+    n_col = max(len(grid), 1)
+    totals = np.zeros((max(max_size - 1, 1), n_col), dtype=float)
+    n_obs = np.zeros(n_col, dtype=np.int64)
     seen = set()
     for t, clusters in enumerate(frames_clusters):
         if t >= len(frames):
             continue
         frame = int(frames[t])
-        # A coarsened grid holds a range of frames per column, so the column is
-        # found rather than looked up. A frame analysed twice (a subset taken
-        # with a repeated index) is one observation, not two.
-        col = int(np.searchsorted(grid, frame, side="right")) - 1
-        if col < 0 or col >= len(grid) or frame in seen:
+        col = int((frame - int(grid[0])) // step) if step > 0 else 0
+        # A frame analysed twice (a subset taken with a repeated index) is one
+        # observation, not two.
+        if col < 0 or col >= n_col or frame in seen:
             continue
         seen.add(frame)
-        analysed[col] = True
+        n_obs[col] += 1
         for c in clusters:
             if len(c) >= 2:
-                occ[len(c) - 2, col] += 1
-    return grid, occ, analysed
+                totals[len(c) - 2, col] += 1
+    analysed = n_obs > 0
+    occ = np.zeros_like(totals)
+    np.divide(totals, n_obs, out=occ, where=analysed)
+    return grid, occ, analysed, n_obs
+
+
+def _bin_extent(grid, calibration=None):
+    """The x range of the heatmap: the left edge of the first bin to the right edge of the last."""
+    g = np.asarray(grid, dtype=np.int64).ravel()
+    if g.size == 0:
+        return (0.0, 1.0)
+    step = _grid_step(g)
+    x, _ = _time(np.array([int(g[0]), int(g[-1]) + step], dtype=np.int64), calibration)
+    x = np.asarray(x, dtype=float)
+    return (float(x[0]), float(x[1]))
 
 
 def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.ndarray, calibration=None) -> str:
@@ -371,11 +425,11 @@ def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.nd
         (len(c) for clusters in frames_clusters for c in clusters), default=1
     )
     max_size = max(max_size, 2)
-    grid, occ, analysed = _size_time_grid(frames_clusters, frames, max_size)
+    grid, occ, analysed, _n_obs = _size_time_grid(frames_clusters, frames, max_size)
     # A column nobody analysed is not a column with no oligomers in it: it is
     # masked, and drawn in the "nothing here" grey.
     data = np.ma.masked_where(np.broadcast_to(~analysed, occ.shape), occ)
-    _edges = _column_edges(grid, calibration)
+    _edges = _bin_extent(grid, calibration)
     fig = _new_fig(height=3.6)
     ax = fig.add_subplot(111)
     ramp = _blues_cmap()
@@ -389,7 +443,7 @@ def _fig_size_time_heatmap(frames_clusters: List[List[frozenset]], frames: np.nd
         extent=(float(_edges[0]), float(_edges[1]), 1.5, max_size + 0.5),
     )
     cb = fig.colorbar(im, ax=ax, shrink=0.9)
-    cb.set_label("Oligomers of this size", color=_C["ink2"], fontsize=9)
+    cb.set_label("Oligomers of this size per analysed frame", color=_C["ink2"], fontsize=9)
     cb.ax.tick_params(colors=_C["muted"], labelsize=8)
     cb.outline.set_edgecolor(_C["baseline"])
     _style_ax(ax, xlabel=_time(frames, calibration)[1], ylabel="Oligomer size (monomers)")
@@ -806,7 +860,7 @@ def generate_html_report(
         ("Topology", str(meta.get("topology_file") or "from trajectory (first model)")),
         ("Format", str(meta.get("traj_format", "?"))),
         ("Frames analysed", f"{n_frames:,} (frame {meta.get('frames_min')} .. {meta.get('frames_max')})"),
-        ("Contact cutoff", f"{meta.get('cutoff_contact')} Å (residue COG pairs)"),
+        ("Contact cutoff", f"{meta.get('cutoff_contact')} Å ({_CONTACT_RULES.get(str(meta.get('contact_mode', 'residue_cog')), str(meta.get('contact_mode')))})"),
         ("Intra-chain exclusion", f"|Δresidue| < {meta.get('intra_exclude')} ignored within a monomer"),
         ("Segment mode", seg_mode),
     ]
@@ -866,9 +920,7 @@ def generate_html_report(
 
     methods_html = f"""
 <p class="lead">How the numbers in this report are defined.</p>
-<p><strong>Contact definition.</strong> For every frame, the centre of geometry (COG) of each
-residue/bead group is computed with periodic-boundary-safe unwrapping; two residues are in
-contact when their COGs lie within <strong>{meta.get('cutoff_contact')} &#8491;</strong>.
+<p><strong>Contact definition.</strong> {_contact_methods_text(meta)}
 Contacts between residues of the same monomer closer than {meta.get('intra_exclude')} positions
 in sequence are excluded from the intra-monomer count. The monomer-level contact map
 <code>cmap[i,j]</code> counts residue-residue contacts between monomers i and j.</p>
@@ -879,10 +931,7 @@ clusters; size 1 is a free monomer, size &#8805; 2 is an oligomer.</p>
 a lineage is classified on/off-pathway by its <em>future fate</em> (whether its monomers
 persistently commit to a target aggregate), never by size alone &mdash; temporary fragmentation
 does not mean off-pathway.</p>
-<p><strong>Engine.</strong> Stage A was computed by <strong>CoAnaPure</strong> ({html.escape(engine)}),
-a pure NumPy/SciPy engine with no MDAnalysis dependency, cross-validated against MDAnalysis 2.9
-(exact agreement on contact maps, inter-monomer contacts, free/bound counts and boxes; segment
-centres to ~1e-4 &#8491;). See the capabilities appendix for the full feature set.</p>
+<p><strong>Engine.</strong> {_engine_methods_text(engine)}</p>
 """
     add_section("methods", "Methods", methods_html)
 
@@ -951,19 +1000,31 @@ centres to ~1e-4 &#8491;). See the capabilities appendix for the full feature se
         k: meta.get(k)
         for k in (
             "topology_file", "traj_file", "traj_format", "frames_min", "frames_max",
-            "n_frames", "cutoff_contact", "intra_exclude", "segment_mode",
+            "n_frames", "cutoff_contact", "contact_mode", "intra_exclude", "segment_mode",
             "atoms_per_monomer", "residues_per_monomer", "n_monomers",
             "monomer_atom_counts", "selection", "fallback_box", "engine", "parallel",
         )
         if meta.get(k) is not None
+    }
+    # The Stage B choices belong here too: this report's fates and its figures
+    # cannot be reproduced from the cache and the threshold alone.
+    tc = target_config or TargetStateConfig()
+    repro_cfg["stage_b"] = {
+        "inter_thresh": int(inter_thresh),
+        "target_min_size": int(tc.min_size),
+        "target_min_duration": int(tc.min_duration),
+        "target_min_contribution": float(tc.min_contribution),
+        "lineage_kwargs": dict(lineage_kwargs or {}),
+        "time_per_frame": (None if _cal_of(calibration).time_per_frame is None
+                           else float(_cal_of(calibration).time_per_frame)),
+        "time_unit": _cal_of(calibration).time_unit,
     }
     repro_html = (
         '<p class="lead">The cache file plus the metadata below fully determine every number in '
         "this report.</p>"
         f"<pre class='code'>{html.escape(json.dumps(repro_cfg, indent=2))}</pre>"
         "<p>Regenerate this report from the cache at any time:</p>"
-        f"<pre class='code'>coana report {html.escape(cache_path.name if cache_path else 'cache.npz')} "
-        f"-o {html.escape(out_html.name)} --inter-thresh {inter_thresh}</pre>"
+        f"<pre class='code'>{html.escape(_regenerate_command(cache_path, out_html, inter_thresh, tc, calibration))}</pre>"
     )
     add_section("repro", "Reproducibility", repro_html)
 
