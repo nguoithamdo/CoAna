@@ -13,6 +13,7 @@
   `min_atom` always finds at least as many contacts as `residue_cog`. That is
   false: a residue centre can lie within the cutoff while every atom pair lies
   outside it. Both texts now say that neither contact set contains the other.
+  A whole-system selection (`selection='all'`) is still accepted, as in CoAnaPure.
 - Tests: `tests/test_v3102_contact_rules.py`.
 
 ## 3.10.1 — 2026-12-08

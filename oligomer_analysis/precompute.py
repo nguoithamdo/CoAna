@@ -401,8 +401,9 @@ def _unsupported_settings(cfg: PrecomputeConfig) -> List[str]:
     mode = getattr(cfg, "contact_mode", "residue_cog")
     if mode != "residue_cog":
         bad.append(f"contact_mode={mode!r}")
-    if getattr(cfg, "selection", None):
-        bad.append("selection")
+    sel = getattr(cfg, "selection", None)
+    if sel is not None and sel.strip().lower() not in ("", "all"):  # "all" = whole system, as in CoAnaPure
+        bad.append(f"selection={sel!r}")
     if getattr(cfg, "species_spec", None):
         bad.append("species_spec")
     if getattr(cfg, "contact_classes", False):

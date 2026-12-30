@@ -65,6 +65,18 @@ def test_mdanalysis_engine_refuses_coanapure_only_settings(tmp_path, setting):
     assert not (tmp_path / "x.npz").exists()
 
 
+@pytest.mark.parametrize("selection", [None, "all", " ALL "])
+def test_mdanalysis_engine_accepts_a_whole_system_selection(tmp_path, selection):
+    """CoAnaPure reads 'all' as no selection, so the guard must not refuse it."""
+    pytest.importorskip("MDAnalysis")
+    from oligomer_analysis.precompute import precompute_cache
+
+    pdb = _centre_only_pdb(tmp_path)
+    out = tmp_path / "all.npz"
+    precompute_cache(_cfg(pdb, n_jobs=1, chunk_size=1, selection=selection), str(out))
+    assert int(np.asarray(load_cache(str(out)).cmaps[0])[0, 1]) > 0
+
+
 def test_mdanalysis_engine_records_its_contact_rule(tmp_path):
     pytest.importorskip("MDAnalysis")
     from oligomer_analysis.precompute import precompute_cache
