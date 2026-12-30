@@ -117,8 +117,10 @@ def test_mdanalysis_engine_refuses_a_blank_selection(tmp_path, selection):
         precompute_cache(_cfg(pdb, n_jobs=1, chunk_size=1, selection=selection), str(tmp_path / "x.npz"))
 
 
-def test_mdanalysis_engine_runs_with_a_cp1252_stdout(tmp_path, monkeypatch):
-    """A console or redirected file on Windows encodes with cp1252."""
+@pytest.mark.parametrize("name", ["cp1252.npz", "\u03b1_syn.npz"])
+def test_mdanalysis_engine_runs_with_a_cp1252_stdout(tmp_path, monkeypatch, name):
+    """A console or redirected file on Windows encodes with cp1252, which has
+    no check mark and no Greek letters."""
     pytest.importorskip("MDAnalysis")
     import io
     import sys
@@ -127,7 +129,24 @@ def test_mdanalysis_engine_runs_with_a_cp1252_stdout(tmp_path, monkeypatch):
     stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
     monkeypatch.setattr(sys, "stdout", stream)
     pdb = _centre_only_pdb(tmp_path)
-    out = tmp_path / "cp1252.npz"
+    out = tmp_path / name
     precompute_cache(_cfg(pdb, n_jobs=1, chunk_size=1), str(out))
     stream.flush()
     assert out.exists()
+
+
+def test_cli_reports_a_non_ascii_file_name_on_a_cp1252_console(tmp_path, monkeypatch):
+    import io
+    import sys
+    from oligomer_analysis.cli import main
+
+    pdb = _centre_only_pdb(tmp_path)
+    cache = tmp_path / "c.npz"
+    precompute_cache_pure(_cfg(pdb), str(cache), verbose=False)
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+    out = tmp_path / "\u03b1_lineages.csv"
+    assert main(["lineage", str(cache), "-o", str(out)]) == 0
+    stream.flush()
+    assert out.exists()
+    assert b"\\u03b1" in stream.buffer.getvalue()

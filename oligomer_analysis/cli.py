@@ -1648,7 +1648,23 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _never_fail_on_output() -> None:
+    """Print what the console cannot encode as escapes instead of stopping.
+
+    On Windows a console or a redirected file often uses cp1252, which cannot
+    encode, for example, Greek letters in a file name that ``coana`` reports.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="backslashreplace")
+            except (ValueError, OSError, TypeError):
+                pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    _never_fail_on_output()
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["benchmark"]:
         # argparse.REMAINDER cannot capture a leading "--help"; forward verbatim.

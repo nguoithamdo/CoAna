@@ -123,11 +123,13 @@ def transition_counts(
     transition matrix already uses.  With ``include_solution`` a pseudo-state
     ``solution`` receives a step from every cluster with no successor and sends
     a step to every next-frame cluster that no predecessor chose as its
-    successor. Those include births and the smaller pieces of splits, so the
-    steps from ``solution`` are not a count of births. Every cluster of a frame
-    before the last contributes exactly one outgoing step, so each row sums to
-    the number of times its state was left and the matrix can be normalised
-    row-wise into a Markov transition matrix.
+    successor. Those include births and the unselected fragments of splits, so
+    the steps from ``solution`` are not a count of births; equal overlaps go to
+    the first cluster in the cluster order. Every cluster of a frame before the
+    last contributes exactly one outgoing step, so each row sums to the number
+    of times its state was left. Rows with outgoing observations can be
+    normalised to conditional transition probabilities; rows without any stay
+    zero.
 
     Returns ``(state_names, counts)`` with ``counts[i, j]`` the number of
     observed ``i -> j`` steps.

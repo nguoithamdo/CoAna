@@ -390,6 +390,13 @@ def _precompute_chunk(cfg: PrecomputeConfig, frames_chunk: List[int]) -> List[Fr
     ]
 
 
+def _shown(path: Any) -> str:
+    """A path as printable ASCII: escapes characters such as Greek letters,
+    which a cp1252 console or redirected file on Windows cannot encode."""
+    s = str(path)
+    return s if s.isascii() else ascii(s)
+
+
 def _unsupported_settings(cfg: PrecomputeConfig) -> List[str]:
     """Settings of ``cfg`` that only CoAnaPure implements.
 
@@ -470,5 +477,5 @@ def precompute_cache(cfg: PrecomputeConfig, out_npz: str) -> None:
     }
 
     save_cache(out_npz, results=results, meta=meta, save_csv_stats=True)
-    print(f"Saved cache: {out_npz}")
-    print(f"Saved stats: {out_npz.replace('.npz', '_contact_stats.csv')}")
+    print(f"Saved cache: {_shown(out_npz)}")
+    print(f"Saved stats: {_shown(str(out_npz).replace('.npz', '_contact_stats.csv'))}")

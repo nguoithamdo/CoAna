@@ -19,7 +19,9 @@
   A whole-system selection (`selection='all'`) is still accepted, as in CoAnaPure.
 - The MDAnalysis engine printed a check mark that Windows cannot encode when
   output goes to a console or file in cp1252, so it crashed after saving the
-  cache. It now prints plain ASCII, like the rest of the package.
+  cache. It now prints plain ASCII and escapes non-ASCII file names, and the
+  `coana` command prints characters its console cannot encode as escapes
+  instead of stopping.
 - `transition_counts`: the docstring claimed that every row and column of the
   count matrix balances. Steps from the `solution` state include the smaller
   pieces of splits as well as births; the docstring now says so. Counts are
