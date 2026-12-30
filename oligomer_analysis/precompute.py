@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 from __future__ import annotations
 
+from ._display import cache_file_path, contact_stats_path, printable
+
 import json
 from typing import List, Optional, Tuple, Any
 
@@ -390,13 +392,6 @@ def _precompute_chunk(cfg: PrecomputeConfig, frames_chunk: List[int]) -> List[Fr
     ]
 
 
-def _shown(path: Any) -> str:
-    """A path as printable ASCII: escapes characters such as Greek letters,
-    which a cp1252 console or redirected file on Windows cannot encode."""
-    s = str(path)
-    return s if s.isascii() else ascii(s)
-
-
 def _unsupported_settings(cfg: PrecomputeConfig) -> List[str]:
     """Settings of ``cfg`` that only CoAnaPure implements.
 
@@ -477,5 +472,5 @@ def precompute_cache(cfg: PrecomputeConfig, out_npz: str) -> None:
     }
 
     save_cache(out_npz, results=results, meta=meta, save_csv_stats=True)
-    print(f"Saved cache: {_shown(out_npz)}")
-    print(f"Saved stats: {_shown(str(out_npz).replace('.npz', '_contact_stats.csv'))}")
+    print(f"Saved cache: {printable(cache_file_path(out_npz))}")
+    print(f"Saved stats: {printable(contact_stats_path(out_npz))}")

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 from __future__ import annotations
 
+from ._display import printable
+
 """Complete debugging utilities for contact-map oligomer analysis.
 
 All edge decisions use the same rule as the main analysis:
@@ -292,7 +294,7 @@ def pdb_chain_id_summary(pdb_file: str, atoms_per_monomer: int | None = None):
 
     print("PDB chain-ID summary")
     print("--------------------")
-    print(f"File: {pdb_file}")
+    print(f"File: {printable(pdb_file)}")
     print(f"Total ATOM/HETATM records: {total_atoms}")
     print(f"Unique one-character PDB chain IDs: {len(chain_counts)}")
 

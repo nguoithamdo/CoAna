@@ -866,9 +866,9 @@ shows what a cache actually contains.
 **"The old MDAnalysis engine prints garbage / crashes on Windows."**
 Up to 3.10.1 that engine printed a check mark that a Windows console or a
 redirected output file cannot encode; run those versions with
-`PYTHONIOENCODING=utf-8`. From 3.10.2 the engines print plain ASCII messages,
-and `coana` prints characters the console cannot encode (such as Greek letters
-in a file name) as escapes instead of stopping.
+`PYTHONIOENCODING=utf-8`. From 3.10.2 messages that name a file write
+non-ASCII characters (such as Greek letters) as escapes, and `coana` prints any
+character its console cannot encode as an escape instead of stopping.
 
 **"Can I trust a resumed / parallel cache?"**
 Yes — checkpoints are configuration-fingerprinted and every execution mode is

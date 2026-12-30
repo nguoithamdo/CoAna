@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 from __future__ import annotations
 
+from ._display import contact_stats_path
+
 import io
 import json
 import pickle
@@ -221,7 +223,7 @@ def save_cache(
                 "n_free": n_free,
                 "n_bound": n_bound,
             }
-        ).to_csv(out_npz.with_name(out_npz.stem + "_contact_stats.csv"), index=False)
+        ).to_csv(contact_stats_path(out_npz), index=False)
 
 
 def save_contact_cache(cache: ContactCache, out_npz: str | Path, *, save_csv_stats: bool = True) -> None:

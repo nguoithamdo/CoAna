@@ -120,7 +120,7 @@ def build_cluster_transition_matrix(
         for clu_prev in prev:
             prev_size = len(clu_prev)
             best_next = None
-            best_overlap = -1
+            best_overlap = 0  # a successor must share at least one chain
             for clu_next in nxt:
                 overlap = len(clu_prev & clu_next)
                 if overlap > best_overlap:

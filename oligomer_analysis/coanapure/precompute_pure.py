@@ -49,6 +49,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from .._display import cache_file_path, contact_stats_path, printable
 from ..cache_io import pack_pair_classes, save_cache, unpack_pair_classes
 from ..models import FrameContacts, PrecomputeConfig
 from .neighbors import self_capped_pairs
@@ -297,7 +298,7 @@ def _resolve_species_cfg(cfg: PrecomputeConfig, verbose: bool) -> PrecomputeConf
 
     if verbose:
         desc = ", ".join(f"{n}:{b}x{c}" for n, b, c in parsed)
-        print(f"  species: {desc}", flush=True)
+        print(f"  species: {printable(desc)}", flush=True)
     return replace(cfg, **changes)
 
 
@@ -907,7 +908,7 @@ def _load_checkpoint(
         return results, topo_meta, hotspot_acc
     except (OSError, KeyError, ValueError) as exc:
         if verbose:
-            print(f"  ignoring unreadable checkpoint {ckpt_path}: {exc}", flush=True)
+            print(f"  ignoring unreadable checkpoint {printable(ckpt_path)}: {printable(exc)}", flush=True)
         return [], None, None
 
 
@@ -941,7 +942,7 @@ def _resolve_pdb_index(
         if os.path.exists(index_file):
             return PDBModelIndex.load(index_file, traj_file)
         if verbose:
-            print(f"  building model index -> {index_file}")
+            print(f"  building model index -> {printable(index_file)}")
         idx = PDBModelIndex.build(traj_file)
         idx.save(index_file)
         return idx
@@ -951,7 +952,7 @@ def _resolve_pdb_index(
             return PDBModelIndex.load(sidecar, traj_file)
         except ValueError:
             if verbose:
-                print(f"  ignoring stale model index {sidecar}")
+                print(f"  ignoring stale model index {printable(sidecar)}")
     return None
 
 
@@ -1286,7 +1287,7 @@ def precompute_cache_pure(
             _write_checkpoint(ckpt_path, results, fingerprint, topo_meta, hotspot_acc)
             new_since_ckpt = 0
             if verbose:
-                print(f"  checkpoint: {len(results)} frames -> {ckpt_path}", flush=True)
+                print(f"  checkpoint: {len(results)} frames -> {printable(ckpt_path)}", flush=True)
 
     # ---- everything already done (full resume) ------------------------------
     if not wanted and seed_results:
@@ -1298,7 +1299,7 @@ def precompute_cache_pure(
         if idx is None:
             sidecar = default_index_path(cfg.traj_file)
             if verbose:
-                print(f"  building model index -> {sidecar}", flush=True)
+                print(f"  building model index -> {printable(sidecar)}", flush=True)
             idx = PDBModelIndex.build(cfg.traj_file)
             idx.save(sidecar)
         if res_topo_full is None:
@@ -1533,5 +1534,5 @@ def precompute_cache_pure(
         except OSError:
             pass
     if verbose:
-        print(f"Saved cache: {out_npz}")
-        print(f"Saved stats: {out_npz.replace('.npz', '_contact_stats.csv')}")
+        print(f"Saved cache: {printable(cache_file_path(out_npz))}")
+        print(f"Saved stats: {printable(contact_stats_path(out_npz))}")

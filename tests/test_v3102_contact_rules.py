@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from pathlib import Path
 
 from oligomer_analysis import PrecomputeConfig, load_cache
 from oligomer_analysis.coanapure import precompute_cache_pure
@@ -150,3 +151,45 @@ def test_cli_reports_a_non_ascii_file_name_on_a_cp1252_console(tmp_path, monkeyp
     stream.flush()
     assert out.exists()
     assert b"\\u03b1" in stream.buffer.getvalue()
+
+
+@pytest.mark.parametrize("name", ["pure.npz", "\u03b1_syn.npz"])
+def test_coanapure_verbose_runs_with_a_cp1252_stdout(tmp_path, monkeypatch, name):
+    import io
+    import sys
+
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stream)
+    pdb = _centre_only_pdb(tmp_path)
+    out = tmp_path / name
+    precompute_cache_pure(_cfg(pdb), str(out), verbose=True)
+    stream.flush()
+    assert out.exists()
+    assert b"Saved stats:" in stream.buffer.getvalue()
+
+
+def test_reported_stats_file_is_the_written_one(tmp_path, monkeypatch, capsys):
+    from oligomer_analysis._display import cache_file_path, contact_stats_path, printable
+
+    d = tmp_path / "old.npz-dir"
+    d.mkdir()
+    pdb = _centre_only_pdb(tmp_path)
+    out = d / "x.npz"
+    precompute_cache_pure(_cfg(pdb), str(out), verbose=True)
+    printed = capsys.readouterr().out
+    stats = contact_stats_path(out)
+    assert stats.exists() and stats.parent == d
+    assert f"Saved stats: {stats}" in printed
+    assert cache_file_path("a/b") == Path("a/b.npz")
+    assert printable("\u03b1_syn.npz") == "\\u03b1_syn.npz"
+
+
+def test_cluster_transition_matrix_needs_a_shared_chain():
+    from oligomer_analysis.graph_tools import build_cluster_transition_matrix
+
+    frames = [[frozenset({0, 1}), frozenset({2, 3})], [frozenset({4, 5})]]
+    T = build_cluster_transition_matrix(frames, min_size=2)
+    assert T[2, 0] == 2 and T[2, 2] == 0
+    frames = [[frozenset({0, 1}), frozenset({2, 3})], [frozenset({1, 2})]]
+    T = build_cluster_transition_matrix(frames, min_size=2)
+    assert T[2, 2] == 2 and T[2, 0] == 0

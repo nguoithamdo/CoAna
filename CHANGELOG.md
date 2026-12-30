@@ -19,13 +19,20 @@
   A whole-system selection (`selection='all'`) is still accepted, as in CoAnaPure.
 - The MDAnalysis engine printed a check mark that Windows cannot encode when
   output goes to a console or file in cp1252, so it crashed after saving the
-  cache. It now prints plain ASCII and escapes non-ASCII file names, and the
-  `coana` command prints characters its console cannot encode as escapes
-  instead of stopping.
+  cache. It now prints plain ASCII, and the `coana` command prints characters
+  its console cannot encode as escapes instead of stopping.
 - `transition_counts`: the docstring claimed that every row and column of the
-  count matrix balances. Steps from the `solution` state include the smaller
-  pieces of splits as well as births; the docstring now says so. Counts are
-  unchanged.
+  count matrix balances. Steps from the `solution` state include the unselected
+  fragments of splits as well as births, and equal overlaps go to the first
+  cluster; the docstring now says so. Counts are unchanged.
+- `build_cluster_transition_matrix` linked a cluster that shares no chain with
+  any cluster of the next frame to the first of them (for example a dimer to an
+  unrelated dimer, counted as 2 -> 2). Such a cluster is now counted as having
+  no successor (column 0). With the default `min_size=1` every chain is in a
+  cluster of every frame, so default results are unchanged.
+- Messages that name a file, in both engines and in the report, timeline,
+  HTML and CSV writers, escape non-ASCII characters, and the reported statistics
+  file is the one actually written (`old.npz-dir/x.npz` gave a wrong name).
 - Tests: `tests/test_v3102_contact_rules.py`.
 
 ## 3.10.1 — 2026-12-08

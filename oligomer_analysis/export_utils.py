@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 from __future__ import annotations
 
+from ._display import printable
+
 """Export utilities for monitoring tables."""
 
 from pathlib import Path
@@ -79,7 +81,7 @@ def save_all_monitoring_csvs(
         df_features = build_feature_table(cache, lineage_result, inter_thresh=inter_thresh)
         df_features.to_csv(f"{out_prefix}_feature_table.csv", index=False)
 
-    print(f"Saved monitoring CSV files with prefix: {out_prefix}")
+    print(f"Saved monitoring CSV files with prefix: {printable(out_prefix)}")
 
 
 __all__ = ["save_oligomer_frame_excel", "save_all_monitoring_csvs"]

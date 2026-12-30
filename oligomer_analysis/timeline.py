@@ -25,6 +25,8 @@ event records themselves.
 
 from __future__ import annotations
 
+from ._display import printable
+
 import json
 import os
 import shutil
@@ -332,7 +334,7 @@ def render_timeline_html(
         out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html, encoding="utf-8")
     if verbose:
-        print(f"written {out_path} ({out_path.stat().st_size / 1e6:.2f} MB)")
+        print(f"written {printable(out_path)} ({out_path.stat().st_size / 1e6:.2f} MB)")
     return str(out_path)
 
 
@@ -369,7 +371,7 @@ def generate_lineage_timeline(
             json_path.parent.mkdir(parents=True, exist_ok=True)
         json_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
         if verbose:
-            print(f"written {json_path} ({json_path.stat().st_size / 1e6:.2f} MB)")
+            print(f"written {printable(json_path)} ({json_path.stat().st_size / 1e6:.2f} MB)")
 
     return render_timeline_html(payload, out_html, template=template,
                                 check_js=check_js, verbose=verbose)

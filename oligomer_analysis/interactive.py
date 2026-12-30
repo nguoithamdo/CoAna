@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 from __future__ import annotations
 
+from ._display import printable
+
 """Interactive Plotly views for aggregation lineage analysis.
 
 These functions are optional notebook tools.  They require plotly, and the
@@ -454,7 +456,7 @@ def make_lineage_temporal_animation(
 def export_lineage_temporal_html(fig, filename: str = "lineage_temporal_network.html"):
     """Export Plotly interactive figure to standalone HTML."""
     fig.write_html(filename, include_plotlyjs="cdn", full_html=True)
-    print(f"Saved HTML to: {filename}")
+    print(f"Saved HTML to: {printable(filename)}")
 
 
 def lineage_network_filter_panel(lineage_result):

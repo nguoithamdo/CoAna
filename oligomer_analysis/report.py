@@ -28,6 +28,8 @@ or from the shell::
 
 from __future__ import annotations
 
+from ._display import printable
+
 import base64
 import html
 import io
@@ -867,5 +869,5 @@ Matplotlib {matplotlib.__version__}.
     out_html.write_text(doc, encoding="utf-8")
     if verbose:
         size_kb = out_html.stat().st_size / 1024
-        print(f"Report written: {out_html} ({size_kb:,.0f} KB, {elapsed:.1f} s)", flush=True)
+        print(f"Report written: {printable(out_html)} ({size_kb:,.0f} KB, {elapsed:.1f} s)", flush=True)
     return str(out_html)

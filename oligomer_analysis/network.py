@@ -13,8 +13,9 @@ without installing anything from here.
 **The state-transition network** -- coarse states as nodes, observed transitions
 as weighted edges -- is the object the transition-network literature works in.
 Emitting it in the same form makes the results directly comparable with that
-work instead of merely adjacent to it, and the row-normalised matrix is the
-Markov transition matrix those methods start from.
+work instead of merely adjacent to it. Rows with outgoing observations can be
+normalised to the conditional transition probabilities those methods start
+from; rows without any stay zero.
 
 States can be plain cluster size, or size plus composition in a mixture
 (``"12(10A+2B)"``), which is what distinguishes a decamer that recruited two
@@ -118,16 +119,16 @@ def transition_counts(
 ) -> Tuple[List[str], np.ndarray]:
     """Observed transition counts between coarse states.
 
-    A cluster's successor is the cluster in the next frame it shares the most
-    members with, which is the same "largest overlap" rule the whole-system
-    transition matrix already uses.  With ``include_solution`` a pseudo-state
+    A cluster's successor is the first next-frame cluster attaining the
+    largest strictly positive membership overlap; a cluster with no positive
+    overlap has no successor.  With ``include_solution`` a pseudo-state
     ``solution`` receives a step from every cluster with no successor and sends
     a step to every next-frame cluster that no predecessor chose as its
     successor. Those include births and the unselected fragments of splits, so
     the steps from ``solution`` are not a count of births; equal overlaps go to
-    the first cluster in the cluster order. Every cluster of a frame before the
-    last contributes exactly one outgoing step, so each row sums to the number
-    of times its state was left. Rows with outgoing observations can be
+    the first cluster in the cluster order. When ``include_solution=True``,
+    every cluster of a frame before the last contributes exactly one outgoing
+    step, so each row sums to the number of times its state was left. Rows with outgoing observations can be
     normalised to conditional transition probabilities; rows without any stay
     zero.
 
