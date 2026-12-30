@@ -65,7 +65,7 @@ Size, internal contacts, compactness, mobility, the free energy of the sizes it 
 
 {{figure: small_world}}
 
-The edge width is the number of residue contacts holding each pair of chains together, so a network that looks the same size can still be far more tightly bound at the end than at the start.
+The edge width is the number of residue contacts holding each pair of chains together, on one scale across the frames of the figure, so a network that looks the same size can be seen to be far more tightly bound at the end than at the start. Two separate figures each use their own scale, so widths may only be compared inside one.
 
 ## Many oligomers at once
 

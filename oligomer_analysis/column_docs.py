@@ -480,9 +480,11 @@ DESCRIPTIONS: Dict[str, str] = {
     "commit_frame": "trajectory frame of it.",
     "present_at_commit": "the guest was in the assembly in the commitment frame.",
     "joined_after_commit": "the guest arrived only after the assembly had committed.",
-    "survives_to_end": "the guest was still there at the end, with one analysed frame of tolerance. "
-                       "In the default mode the end is the assembly's own track, which can finish "
-                       "before the lineage does.",
+    "survives_to_end": "the guest was still there at the end, within the tolerance of the "
+                       "`end_tolerance` argument, one analysed frame by default and not settable "
+                       "from the command line. The end is the "
+                       "assembly's own track or the last frame of the run, whichever it reaches "
+                       "first, and a track can finish before its lineage does.",
     "reason": "the sentence behind `classification`: which numbers put the visit in that class.",
     "later_commit_idx": "analysed-frame index of a commitment that happened only after the guest left; "
                         "data rather than a verdict, since one visit cannot show causation.",
