@@ -24,7 +24,7 @@
 
 **Two analyses of one run disagree about the lineages.** They probably used different rules. `coana compare-roots` matches the roots of the two analyses and reports which of them survive; that is the measurement of how much a conclusion depends on the threshold.
 
-**The transition matrix has a row of zeros.** No oligomer of that size was ever observed to change, which is different from "the probability is zero". CoAna leaves such a row at zero rather than normalising it to something.
+**The transition matrix has a row of zeros.** No step out of that size was ever observed, which happens when the size occurs only in the final frame; an oligomer that holds its size instead counts on the diagonal, because a step from a size to itself is a transition here. A row of zeros is different from "the probability is zero", and CoAna leaves it at zero rather than normalising it to something.
 
 ## Practical problems
 

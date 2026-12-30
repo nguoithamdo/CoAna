@@ -196,10 +196,12 @@ def _valid_fallback(meta: dict) -> bool:
     if fallback is None:
         return False
     try:
-        values = [float(v) for v in tuple(fallback)[:3]]
+        values = [float(v) for v in tuple(fallback)]
     except (TypeError, ValueError):
         return False
-    return len(values) == 3 and all(v > 0.0 for v in values)
+    # precompute.valid_box asks for six numbers, so three of them is not a box
+    # Stage A would have used.
+    return len(values) == 6 and all(v > 0.0 for v in values[:3])
 
 
 def _periodic_summary(meta: dict, boxes=None) -> str:
@@ -328,7 +330,7 @@ def _shell_quote(value) -> str:
     rest of the line as unrecognised arguments.
     """
     text = str(value)
-    if text and not any(ch in text for ch in ' \t\r\n"\'()<>|&;$`*?[]#!~{}'):
+    if text and not any(ch in text for ch in ' \t\r\n"\'()<>|&;$`*?[]#!~{}\\'):
         return text
     # Single quotes: inside them a POSIX shell expands nothing, so a title
     # holding $HOME, a backtick or a newline survives. Double quotes did not,
@@ -354,8 +356,11 @@ def _regenerate_command(cache_path, out_html, inter_thresh: int, tc, calibration
     section back, the table lengths reset and the title gone.
     """
     cal = _cal_of(calibration)
-    parts = ["coana report", _shell_quote(cache_path if cache_path else "cache.npz"),
-             "-o", _shell_quote(out_html),
+    cache_word = _shell_quote(cache_path if cache_path else "cache.npz")
+    parts = ["coana report", cache_word,
+             # --out=value, not -o value: an output name beginning with a dash
+             # is read as the next option otherwise.
+             f"--out={_shell_quote(out_html)}",
              f"--inter-thresh {int(inter_thresh)}",
              f"--min-size {int(tc.min_size)}",
              f"--min-duration {int(tc.min_duration)}",
@@ -368,12 +373,17 @@ def _regenerate_command(cache_path, out_html, inter_thresh: int, tc, calibration
         parts.append(f"--max-size {int(cal.max_oligomer_size)}")
     if cal.time_per_frame is not None:
         parts.append(f"--time-per-frame {_number(cal.time_per_frame)}")
-        parts.append(f"--time-unit {_shell_quote(cal.time_unit)}")
+        parts.append(f"--time-unit={_shell_quote(cal.time_unit)}")
     for flag, value in (("--title", title), ("--subtitle", subtitle), ("--author", author)):
         if value:
             # --flag=value, not --flag value: a value beginning with a dash is
             # read as the next option otherwise, and argparse refuses the line.
             parts.append(f"{flag}={_shell_quote(value)}")
+    if str(cache_path or "").startswith("-"):
+        # A path beginning with a dash is only a path after the end of the
+        # options, so it moves there.
+        parts.remove(cache_word)
+        parts.append("-- " + cache_word)
     command = " ".join(parts)
     threshold = getattr(tc, "on_path_contribution_threshold", None)
     if threshold is not None and float(threshold) != float(tc.min_contribution):

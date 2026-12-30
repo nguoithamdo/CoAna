@@ -10,7 +10,7 @@ a figure with overlapping text, or a build path that reaches the page stops the 
 ## Building it
 
 ```console
-$ pip install -e ".[full]"            # the package the manual documents
+$ pip install -e ".[dev]"             # the package the manual documents
 $ python docs/manual/build.py          # Markdown and PDF in docs/manual/_build
 ```
 

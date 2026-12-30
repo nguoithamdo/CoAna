@@ -659,9 +659,10 @@ def test_a_strided_cache_keeps_its_physical_time(run):
                                              calibration=cal)
     spans = [np.asarray(ln.get_xdata()) for ln in ax.lines if len(ln.get_xdata())]
     width = max(x.max() for x in spans) - min(x.min() for x in spans)
-    stated = [t.get_text() for t in ax.texts if "lifetime" in t.get_text()]
-    assert stated, "panel 1 states the lifetime"
-    quoted = float(stated[0].split()[1])
+    stated = [t.get_text() for t in ax.texts
+              if t.get_text().startswith(("lifetime", "seen over"))]
+    assert stated, f"panel 1 states the span: {[t.get_text() for t in ax.texts]}"
+    quoted = float(stated[0].split()[-2])
     assert quoted == pytest.approx(width, abs=0.51), (quoted, width)
     plt.close(fig)
 
@@ -911,7 +912,14 @@ def test_a_matrix_of_zeros_is_all_grey():
 
 
 def test_the_lifetime_annotation_uses_the_stride_of_the_cache(tmp_path):
-    """A one-frame pathway has no gap of its own to measure."""
+    """A one-frame pathway has no gap of its own, so it takes the cache's."""
+    from oligomer_analysis.monitor import _closing_step
+
+    # One frame, with analysed frames after it: closed by the cache's stride.
+    assert _closing_step(np.array([0, 5, 10, 15]), np.array([10])) == (5, True)
+    # The same record at the end of the run is censored instead.
+    assert _closing_step(np.array([0, 5, 10]), np.array([10])) == (0, False)
+
     cmaps = _growth_cmaps(n_frames=3)
     cache = cache_from_cmaps(cmaps, frames=np.array([0, 5, 10]))
     tracked = analyze_from_cache(cache, inter_thresh=1, size_thresh=2, continue_min_size=1,
@@ -922,10 +930,9 @@ def test_the_lifetime_annotation_uses_the_stride_of_the_cache(tmp_path):
     out = monitor.monitor_oligomer_label(cache, finished, one.label, 1, calibration=cal, show=False)
     fig = out["figure"]
     texts = [t.get_text() for ax in fig.axes for t in ax.texts]
-    life = [t for t in texts if t.startswith("lifetime")]
-    assert life, texts
-    expected = one.duration * 5 * 0.5
-    assert f"{expected:g} ns" in life[0], f"{life[0]} for a stride-5 cache"
+    assert "seen in one frame" in texts, texts
+    assert not [t for t in texts if t.startswith("lifetime")], \
+        "a record seen once in the last frame was given a lifetime"
     plt.close(fig)
 
 
@@ -1871,8 +1878,14 @@ def test_a_column_means_what_the_file_it_came_from_writes():
     assert "partition coefficient" in cd.describe("K_tau", species=["tau", "B"], table=campaign)
     # A table that does not write contact columns does not describe one.
     assert "residue contacts between" in cd.describe("contacts_A_B", species=["A", "B"], table="species")
-    # With the table named, the species of another table never answer.
-    assert "bound chains" not in cd.describe("n_bound_A", species=["A"], table=partition).lower()
+    # With the table named, the species patterns of another table never answer,
+    # by name or by the regular expressions behind them.
+    assert cd.describe("n_bound_A", species=["A"], table=partition) == cd.UNKNOWN
+    assert cd.describe("K_A", species=["A", "B"], table="roots") == cd.UNKNOWN
+    assert cd.describe("contacts_A_B", species=["A", "B"], table="partition") == cd.UNKNOWN
+    assert "species A" in cd.describe("n_bound_A", species=["A"], table="species")
+    # mean_x_fraction is the mean of x_fraction, not a contact channel.
+    assert cd.describe("mean_exchange_fraction").startswith("mean of exchange fraction")
 
 
 def test_a_campaign_reserves_the_columns_its_runs_write():
@@ -1894,7 +1907,8 @@ def test_a_campaign_reserves_the_columns_its_runs_write():
     df = cmp_mod.compare_caches([cache(one_a), cache(one_b)], labels=["a", "b"],
                                 descriptor_fn=lambda n: {"K_A": 150}, include_lineage=False)
     assert list(df["K_A"]) == [150, 150]
-    assert "K_A" not in set(df.columns) - {"K_A"}
+    assert not [c for c in df.columns if c.startswith("K_") and c != "K_A"], \
+        "a campaign of pure controls wrote a partition coefficient after all"
 
     # A single-species run does write bound_fraction_A, whatever the other runs are.
     with pytest.raises(ValueError, match="bound_fraction_A"):
@@ -2060,7 +2074,7 @@ def test_a_rewritten_table_is_still_recorded(tmp_path):
     # Same length, same timestamp: only the contents give it away.
     table.write_text("a,b\n3,4\n", encoding="utf-8")
     _os.utime(table, ns=(stamp, stamp))
-    run._record_products("second run", before)
+    run._record_products("second run", before, stamp + 1)
     assert run.produced.get(table) == "second run", "a rewritten table vanished from the reference"
 
 
@@ -2107,4 +2121,121 @@ def test_the_msd_axis_follows_the_cache_not_the_record():
             xs = [l.get_xdata() for l in ax.lines if len(l.get_xdata()) > 1]
             assert xs and max(x[1] for x in xs) == pytest.approx(10.0)
         _plt.close(fig)
+
+
+# --------------------------------------------------------------------------- #
+# A ninth review, on the eighth's fixes
+# --------------------------------------------------------------------------- #
+
+def test_a_record_alive_at_the_end_has_no_measured_lifetime():
+    """Right-censored is a lower bound, on a regular cache as on an irregular one."""
+    import matplotlib.pyplot as _plt
+
+    from oligomer_analysis.monitor import _closing_step
+    from synthetic import cache_from_cmaps
+
+    assert _closing_step(np.arange(40), np.arange(10, 30)) == (1, True)
+    assert _closing_step(np.arange(40), np.arange(10, 40)) == (0, False), \
+        "an oligomer still there in the last frame was given a lifetime"
+    assert _closing_step(np.array([0, 1, 100]), np.array([1, 0])) == (0, False)
+    assert _closing_step(np.array([0, 1, 100]), np.array([1, 1])) == (0, False)
+
+    class _Pathway:
+        def __init__(self, n):
+            self.start_idx, self.duration = 0, n
+            self.sets = [frozenset({0, 1})] * n
+            self.label = "p"
+
+    frames = np.arange(20)
+    cache = cache_from_cmaps([np.array([[0, 5], [5, 0]], dtype=np.int32)] * len(frames))
+    cache.frames = frames
+    fig, ax = _plt.subplots()
+    monitor._draw_panel(fig, ax, 1, cache=cache, pathway=_Pathway(len(frames)), frames=frames,
+                        sizes=np.full(len(frames), 2), inter_thresh=1,
+                        calibration={"time_per_frame": 0.5, "time_unit": "ns"})
+    said = [t.get_text() for t in ax.texts]
+    assert said and said[0].startswith("seen over"), said
+    drawn = max(max(line.get_xdata()) for line in ax.lines if len(line.get_xdata()))
+    assert drawn <= 19 * 0.5 + 1e-9, "the staircase was drawn past the end of the run"
+    _plt.close(fig)
+
+
+def test_a_bar_stops_where_the_next_analysed_frame_begins():
+    """On an irregular cache a segment must not cover its own child."""
+    import matplotlib.pyplot as _plt
+
+    import oligomer_analysis as oa
+    from oligomer_analysis import lineage_plots
+    from synthetic import cache_from_cmaps
+
+    def cmap(groups, nseg=4):
+        m = np.zeros((nseg, nseg), dtype=np.int32)
+        for group in groups:
+            group = sorted(group)
+            for i, a in enumerate(group):
+                for b in group[i + 1:]:
+                    m[a, b] = m[b, a] = 5
+        return m
+
+    cache = cache_from_cmaps([cmap([{0, 1}]), cmap([{0, 1}, {2, 3}]), cmap([{0, 1, 2, 3}])])
+    cache.frames = np.array([0, 10, 11], dtype=np.int32)
+    result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+    _fig, ax = lineage_plots.plot_lineage_graph(result, layout="time")
+    for line in ax.lines:
+        xs = [float(v) for v in line.get_xdata()]
+        assert max(xs) <= 11.0, f"drawn past the last analysed frame: {xs}"
+        if abs(line.get_linewidth() - 0.5) < 1e-9:
+            assert xs[0] <= xs[1], f"a connector runs backwards in time: {xs}"
+    _plt.close("all")
+    # The fate figure closes its segments the same way.
+    _fig, ax = lineage_plots.plot_lineage_fate(result)
+    for line in ax.lines:
+        xs = [float(v) for v in line.get_xdata()]
+        if xs:
+            assert max(xs) <= 11.0, f"the fate figure drew past the run: {xs}"
+    _plt.close("all")
+
+
+def test_the_regeneration_command_keeps_every_backslash(tmp_path):
+    """A Windows path and a leading dash have to come back unchanged."""
+    import shlex
+
+    from oligomer_analysis import cli, report
+    from oligomer_analysis.lineage import TargetStateConfig
+    from oligomer_analysis.plotting_common import PlotCalibration
+
+    tc = TargetStateConfig(min_size=10, min_duration=2, min_contribution=0.7)
+    cases = [("c.npz", "out.html", "a\\b", "ns"),
+             ("C:\\Users\\alice\\growth.npz", "C:\\Users\\alice\\out.html", None, "ns"),
+             ("c.npz", "-out.html", None, "ns"),
+             ("c.npz", "out.html", None, "-ns"),
+             ("-weird.npz", "out.html", None, "ns")]
+    for cache_path, out_html, title, unit in cases:
+        command = report._regenerate_command(
+            cache_path, out_html, 1, tc,
+            PlotCalibration(time_per_frame=0.5, time_unit=unit), title=title)
+        parsed = cli._build_parser().parse_args(shlex.split(command, posix=True)[1:])
+        assert (parsed.cache, parsed.out, parsed.title, parsed.time_unit) == \
+               (cache_path, out_html, title, unit), command
+
+
+def test_a_keep_rebuild_still_records_its_tables(tmp_path):
+    """Deterministic commands write the same bytes again, and still wrote them."""
+    import time as _time
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs" / "manual"))
+    import build as manual_build
+
+    run = manual_build.Runner.__new__(manual_build.Runner)
+    run.out = tmp_path
+    run.produced = {}
+    table = tmp_path / "t.csv"
+    table.write_text("a,b\n1,2\n", encoding="utf-8")
+    # The second build sees the file already there and writes it identically.
+    started = _time.time_ns()
+    before = run._tables()
+    table.write_text("a,b\n1,2\n", encoding="utf-8")
+    run._record_products("the rebuild", before, started)
+    assert run.produced.get(table) == "the rebuild", \
+        "a --keep rebuild lost the table from the column reference"
 

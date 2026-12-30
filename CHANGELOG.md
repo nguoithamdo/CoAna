@@ -131,7 +131,8 @@ found that change a number, a figure or a file a user reads; each has a test.
   `monitor_oligomer_label` adds `"figure"` to the dict it returns;
   `plot_on_off_pathway_dashboards` takes `show=`.
 - `figure_llps_coupling` always draws all three fate classes, in a fixed order,
-  with the count in the tick label, and draws each lineage beside its box.
+  with the count in the tick label, and draws each segment beside its box
+  (the value is per segment, so that count is of segments, not lineages).
 - `plot_pathway_presence_heatmap_safe` returns a regular time grid, so the
   matrix and the frame list have a column for every step of that grid.
 - `plot_small_world_range` and `plot_panel9_style_snapshot` take `calibration`,

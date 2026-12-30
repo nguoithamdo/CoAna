@@ -83,6 +83,30 @@ def _global_step(result) -> int:
     return min(steps) if steps else 1
 
 
+def _analysed_frames(result) -> np.ndarray:
+    """Every frame any segment was seen in, in order."""
+    seen = set()
+    for seg in getattr(result, "segments", []):
+        seen.update(int(f) for f in seg.frames)
+    return np.array(sorted(seen), dtype=np.int64)
+
+
+def _segment_end(seg, step: int, analysed: np.ndarray) -> float:
+    """Where a segment's bar stops: at the next analysed frame, at the latest.
+
+    Closing with the segment's own spacing drew a bar nine frames past the end
+    of an irregular run and over the child it merged into, and the connector
+    to that child then ran backwards in time. The bar may reach the next frame
+    the analysis looked at and no further; a segment still there in the last
+    analysed frame stops at its last observation.
+    """
+    last = int(seg.frames[-1]) if len(seg.frames) else int(seg.end_frame)
+    later = analysed[analysed > last] if analysed.size else np.array([], dtype=np.int64)
+    if not later.size:
+        return float(last)
+    return float(min(last + _frame_step(seg.frames, step), int(later[0])))
+
+
 @styled
 def plot_whole_system_background(
     cache: ContactCache,
@@ -280,6 +304,7 @@ def plot_lineage_graph(
         jitter = rng.uniform(-0.18, 0.18, size=len(result.segments))
         ypos = {}
         step = _global_step(result)
+        analysed = _analysed_frames(result)
         values = np.asarray(raw_values, dtype=float)
         if values.size and np.nanmax(values) > np.nanmin(values):
             widths = 0.6 + 1.8 * (values - np.nanmin(values)) / (np.nanmax(values) - np.nanmin(values))
@@ -295,7 +320,7 @@ def plot_lineage_graph(
             if ps is None or cs is None or not ps.frames or not cs.frames:
                 continue
             # from the right edge of the parent, not from its last frame
-            xs, _ = time_axis([ps.end_frame + _frame_step(ps.frames, step), cs.start_frame], cal)
+            xs, _ = time_axis([_segment_end(ps, step, analysed), cs.start_frame], cal)
             colour = EVENT_COLORS.get(ev.event_type, PALETTE['grey']) if ev is not None else PALETTE['grey']
             ax.plot(xs, [ypos[parent], ypos[child]], color=colour,
                     linewidth=0.5, alpha=0.8, zorder=1, solid_capstyle='butt')
@@ -304,9 +329,13 @@ def plot_lineage_graph(
             seg = result.segments[k]
             if not seg.frames:
                 continue
-            xs, _ = time_axis([seg.start_frame, seg.end_frame + _frame_step(seg.frames, step)], cal)
+            xs, _ = time_axis([seg.start_frame, _segment_end(seg, step, analysed)], cal)
+            # A segment seen in one frame, that frame the last of the run, has
+            # no width to draw: a round cap leaves a dot at its one observation
+            # rather than nothing at all.
+            cap = 'round' if xs[0] == xs[1] else 'butt'
             ax.plot(xs, [ypos[seg.segment_id]] * 2, color=CLASS_COLORS.get(seg_class[k], PALETTE['grey']),
-                    linewidth=float(widths[k]), solid_capstyle='butt', zorder=2)
+                    linewidth=float(widths[k]), solid_capstyle=cap, zorder=2)
         texts = []
         for k in sorted(labelled):
             seg = result.segments[k]
@@ -393,6 +422,7 @@ def plot_lineage_fate(
     n_axis = len(result.frames_clusters) if result.frames_clusters is not None else 0
     axis_style = series_style(n_axis, cal)
     fate_step = _global_step(result)
+    fate_analysed = _analysed_frames(result)
     annotations = []
     # Draw the most common class first so that rare classes stay visible on top.
     lineages = sorted(result.lineages, key=lambda lin: -counts.get(lin.class_label, 0))
@@ -402,7 +432,7 @@ def plot_lineage_fate(
             seg = seg_by_id[sid]
             if not seg.frames:
                 continue
-            xs, _ = time_axis(list(seg.frames) + [seg.frames[-1] + _frame_step(seg.frames, fate_step)], cal)
+            xs, _ = time_axis(list(seg.frames) + [_segment_end(seg, fate_step, fate_analysed)], cal)
             ys = list(seg.sizes) + [seg.sizes[-1]]
             kw = dict(axis_style)
             if seg.duration == 1 and 'marker' not in kw:

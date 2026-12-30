@@ -181,8 +181,9 @@ def figure_llps_coupling(
     distributions of 1.0.
 
     Pass ``dense_threshold`` to fix the cut absolutely, which is what comparing
-    runs requires. Panel (b) shows each lineage as a point beside its box, so a
-    class with few lineages cannot look like a distribution. Returns
+    runs requires. Panel (b) shows each segment as a point beside its box, and the count in
+    each tick label is of segments, so a class with few of them cannot look
+    like a distribution. Returns
     ``(fig, axes, dense_ts, lineage_dense)``.
     """
     cal = resolve_plot_calibration(calibration)

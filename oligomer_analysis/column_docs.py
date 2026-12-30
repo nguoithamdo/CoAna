@@ -97,10 +97,34 @@ _PATTERNS = (
                                        "ever reached, counted in that state"),
     (r"^n_(?P<rest>[A-Za-z0-9]+)$", "chains of species {rest} in the lineage, or the number of {rest} "
                                     "where {rest} is not a species"),
-    (r"^(?P<rest>[a-z_]+)_fraction$", "the share of this record's contacts that are {rest} contacts"),
+    # mean_* comes before the fraction rule: mean_exchange_fraction is the mean
+    # of exchange_fraction, and the fraction rule read it as a contact channel
+    # called "mean exchange".
     (r"^mean_(?P<rest>[a-z_]+)$", "mean of {rest} over the records this table summarises"),
+    (r"^(?P<rest>[a-z_]+)_fraction$", "the share of this record that is {rest}"),
     (r"^frac_(?P<rest>[a-z_]+)$", "fraction of {rest}"),
 )
+
+#: Which of the patterns above describe a column a species generates. With a
+#: table named, only the species families that table writes may answer, and
+#: these are skipped unless the table writes them: otherwise the restriction
+#: added for ``K_tau`` was undone one step later by the same reading.
+_SPECIES_PATTERNS = {
+    r"^K_(?P<rest>[A-Za-z0-9]+)$": "K_{s}",
+    r"^K_(?P<rest>[A-Za-z0-9]+)_sd$": "K_{s}_sd",
+    r"^K_(?P<rest>[A-Za-z0-9]+)_host_ranked$": "K_{s}_host_ranked",
+    r"^x_(?P<rest>[A-Za-z0-9]+)$": "x_{s}",
+    r"^bound_fraction_(?P<rest>[A-Za-z0-9]+)$": "bound_fraction_{s}",
+    r"^largest_(?P<rest>[A-Za-z0-9]+)$": "largest_{s}",
+    r"^contacts_(?P<a>[A-Za-z0-9]+)_(?P<b>[A-Za-z0-9]+)$": "contacts_{a}_{b}",
+    r"^n_pure_(?P<rest>[A-Za-z0-9]+)_clusters$": "n_pure_{s}_clusters",
+    r"^n_(?P<rest>[A-Za-z0-9]+)_in_hetero$": "n_{s}_in_hetero",
+    r"^n_(?P<rest>[A-Za-z0-9]+)_at_birth$": "n_{s}_at_birth",
+    r"^n_free_(?P<rest>[A-Za-z0-9]+)$": "n_free_{s}",
+    r"^n_bound_(?P<rest>[A-Za-z0-9]+)$": "n_bound_{s}",
+    r"^peak_(?P<rest>[A-Za-z0-9]+)$": "peak_{s}",
+    r"^n_(?P<rest>[A-Za-z0-9]+)$": "n_{s}",
+}
 
 DESCRIPTIONS: Dict[str, str] = {
     # --- identity ---------------------------------------------------------- #
@@ -281,6 +305,8 @@ DESCRIPTIONS: Dict[str, str] = {
     "contact_persistence": "of the frames in which two chains were both in the oligomer, the fraction "
                            "in which they were in contact, averaged over the pairs that touched at "
                            "least once. Pairs that shared the oligomer but never touched are left out.",
+    "free_fraction": "the share of this species' chains that are free, as the mean over the frames measured: `n_free_mean / n_chains`.",
+    "dense_fraction": "the share of the chain centres of that frame sitting in a cell of the density grid counted as dense.",
     "exchange_fraction": "how far the final set of chains is from the first, as a Jaccard distance: "
                          "`1 - shared / union`. Growth alone moves it too, so a dimer that grows into "
                          "a tetramer scores 0.5 with nothing exchanged.",
@@ -592,6 +618,19 @@ _TABLE_OF_FILE = {
 }
 
 
+def _usable_patterns(table: Optional[str]):
+    """The patterns that may answer for a column of ``table``.
+
+    With no table named, all of them: the caller has not said which file the
+    column came from, so the best guess is all this package can offer.
+    """
+    if table is None:
+        return _PATTERNS
+    written = _patterns_of_table(table)
+    return tuple((p, t) for p, t in _PATTERNS
+                 if p not in _SPECIES_PATTERNS or _SPECIES_PATTERNS[p] in written)
+
+
 def _patterns_of_table(table: str):
     """The species patterns a table writes, in the spelling used here."""
     from .species import _SPECIES_COLUMNS_BY_TABLE
@@ -649,7 +688,7 @@ def describe(column: str, *, species=(), table: Optional[str] = None, _depth: in
     if _depth > 0:
         # Resolving the stem of a suffix: the patterns may answer, but no
         # further suffix is stripped.
-        for pattern, template in _PATTERNS:
+        for pattern, template in _usable_patterns(table):
             m = re.match(pattern, name)
             if m:
                 parts = {k: (v or "").replace("_", " ") for k, v in m.groupdict().items()}
@@ -661,7 +700,7 @@ def describe(column: str, *, species=(), table: Optional[str] = None, _depth: in
             stem = name[: -len(bound)]
             if any(stem.startswith(p) for p in _BOUNDED) and describe(stem, species=species, table=table, _depth=1) != UNKNOWN:
                 return f"{phrase} end of the confidence interval for `{stem}`"
-    for pattern, template in _PATTERNS:
+    for pattern, template in _usable_patterns(table):
         m = re.match(pattern, name)
         if m:
             parts = {k: (v or "").replace("_", " ") for k, v in m.groupdict().items()}

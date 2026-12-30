@@ -826,35 +826,40 @@ def _trajectory_step(frames) -> Optional[int]:
 def _closing_step(cache_frames, frames) -> tuple:
     """How far past its last observation the final state of a record is drawn.
 
-    With regular sampling that is one stride, and the record's end is bracketed
-    by the next frame, so the span is a lifetime. With irregular sampling the
-    gap to the next analysed frame can be enormous: an oligomer seen at frames
-    0 and 1 of a cache holding 0, 1 and 100 was drawn flat to frame 100 and
-    annotated as having lived 100 frames, when all that is known is that it was
-    there twice and gone by frame 100. The closing step is then no longer than
-    the sampling the record itself was seen at, and a record closed that way is
-    reported as the span it was seen over, not as a measured lifetime.
+    Nothing is drawn past the record's last observation unless an analysed
+    frame after it says the record had ended by then: an oligomer still there
+    in the last analysed frame is right-censored, and reporting its span as a
+    measured lifetime overstates what the run shows, whether the sampling is
+    regular or not. Where a later frame exists, the closing step is one stride
+    on a regular cache, and on an irregular one no longer than the sampling the
+    record itself was seen at: a record seen at frames 0 and 1 of a cache
+    holding 0, 1 and 100 was drawn flat across the gap and called 100 frames
+    long, when all that is known is that it was gone by frame 100.
     """
     cf = np.asarray(cache_frames)
-    step = _trajectory_step(cf if cf.size > 1 else frames)
-    if step is not None:
-        return int(step), True
     # "The next analysed frame" only means something while the frames run
     # forward: in a cache whose frames repeat or go backwards there is no next
     # one, and the record is reported over the span it covers instead.
     if cf.size > 1 and not bool(np.all(np.diff(cf.astype(np.int64)) > 0)):
         return 0, False
     record = np.asarray(frames)
-    last = int(np.max(record))
-    later = cf[cf > last]
-    if not later.size:
+    if not record.size:
         return 0, False
-    next_gap = int(np.min(later) - last)
+    later = cf[cf > int(np.max(record))]
+    if not later.size:
+        # Still there when the analysis stopped: a lower bound, not a lifetime.
+        return 0, False
+    step = _trajectory_step(cf if cf.size > 1 else record)
+    if step is not None:
+        return int(step), True
+    next_gap = int(np.min(later) - int(np.max(record)))
     source = record if record.size > 1 else cf
     gaps = np.diff(np.asarray(source, dtype=np.int64))
     gaps = gaps[gaps > 0]
     if not gaps.size:
-        return next_gap, True
+        # The record's own frames give no scale (one frame, or repeated), so
+        # the gap to the next analysed frame is not one to draw across.
+        return 0, False
     own = int(np.min(gaps))
     if next_gap <= own:
         return next_gap, True
@@ -910,8 +915,11 @@ def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway
         life = (f"{spanned} frames" if cal.time_per_frame is None
                 else f"{spanned * float(cal.time_per_frame):g} {cal.time_unit}")
         # Without a frame to close at, the number is the span between the first
-        # and the last observation, which is not the same claim as a lifetime.
-        ax.text(0.98, 0.04, f"{'lifetime' if closed else 'seen over'} {life}",
+        # and the last observation, which is not the same claim as a lifetime;
+        # and a record seen once, with nothing after it, has no span at all.
+        said = ("seen in one frame" if (not closed and spanned == 0)
+                else f"{'lifetime' if closed else 'seen over'} {life}")
+        ax.text(0.98, 0.04, said,
                 transform=ax.transAxes, ha="right", va="bottom", fontsize=6)
         return {}
 
