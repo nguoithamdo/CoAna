@@ -172,7 +172,37 @@ def _cal_of(calibration):
     return resolve_plot_calibration(calibration)
 
 
-def _contact_methods_text(meta: dict) -> str:
+def _periodic_phrase(meta: dict, boxes=None) -> str:
+    """Whether periodic images were taken into account, and from which box.
+
+    ``fallback_box`` is a box the user supplied for frames that carry none, and
+    the engine uses it: calling such a cache non-periodic, as an earlier
+    version did, was exactly backwards. Contacts are computed without periodic
+    images only when there is no box at all, which is the --allow-no-box case.
+    """
+    import numpy as _np
+
+    has_frame_box = None
+    if boxes is not None:
+        box_array = _np.asarray(boxes, dtype=float)
+        has_frame_box = bool(box_array.size and _np.any(box_array[..., :3] > 0))
+    fallback = meta.get("fallback_box")
+    valid_fallback = bool(fallback is not None and len(tuple(fallback)) >= 3
+                          and all(float(v) > 0 for v in tuple(fallback)[:3]))
+    if has_frame_box:
+        return "with periodic-boundary-safe unwrapping"
+    if has_frame_box is None:
+        # No boxes to look at (an older cache): say what the metadata supports.
+        return ("with periodic-boundary-safe unwrapping, using the fallback box recorded in the cache"
+                if valid_fallback else "with periodic-boundary-safe unwrapping where a box was present")
+    if valid_fallback:
+        return ("with periodic-boundary-safe unwrapping, using the fallback box recorded in the "
+                "cache, because these frames carry none of their own")
+    return ("without periodic images, because these frames carry no box: a contact across a box "
+            "face is missed, and wrapped coordinates can produce contacts that are not there")
+
+
+def _contact_methods_text(meta: dict, boxes=None) -> str:
     """The contact rule this cache was built with, in words.
 
     The report used to describe residue centres whatever the cache said, so a
@@ -180,12 +210,7 @@ def _contact_methods_text(meta: dict) -> str:
     """
     mode = str(meta.get("contact_mode", "residue_cog"))
     cutoff = meta.get("cutoff_contact")
-    # Periodic images are only taken into account where the frames carried a
-    # box. A cache built with --allow-no-box has none, and saying otherwise
-    # would credit it with a correction that was never applied.
-    periodic = ("with periodic-boundary-safe unwrapping" if not meta.get("fallback_box")
-                else "without periodic images, because these frames carry no box "
-                     "(the cache records a fallback box)")
+    periodic = _periodic_phrase(meta, boxes)
     if mode == "min_atom":
         return (f"For every frame, the distance between the closest atoms of each pair of "
                 f"residue/bead groups is computed {periodic}; two "
@@ -1018,7 +1043,7 @@ def generate_html_report(
 
     methods_html = f"""
 <p class="lead">How the numbers in this report are defined.</p>
-<p><strong>Contact definition.</strong> {_contact_methods_text(meta)}
+<p><strong>Contact definition.</strong> {_contact_methods_text(meta, getattr(cache, "boxes", None))}
 Contacts between residues of the same monomer closer than {meta.get('intra_exclude')} positions
 in sequence are excluded from the intra-monomer count. The monomer-level contact map
 <code>cmap[i,j]</code> counts residue-residue contacts between monomers i and j.</p>

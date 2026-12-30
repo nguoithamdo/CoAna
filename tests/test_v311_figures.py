@@ -1589,9 +1589,9 @@ def test_the_regeneration_command_parses_back_to_the_settings_used():
 def test_the_methods_section_does_not_claim_a_box_the_cache_lacks(tmp_path):
     from oligomer_analysis import report
 
-    with_box = report._contact_methods_text({"contact_mode": "min_atom", "cutoff_contact": 4.5})
-    no_box = report._contact_methods_text({"contact_mode": "min_atom", "cutoff_contact": 4.5,
-                                           "fallback_box": [100.0, 100.0, 100.0]})
+    meta = {"contact_mode": "min_atom", "cutoff_contact": 4.5}
+    with_box = report._contact_methods_text(meta, np.tile([80.0, 80.0, 80.0, 90.0, 90.0, 90.0], (3, 1)))
+    no_box = report._contact_methods_text(meta, np.zeros((3, 6)))
     assert "periodic-boundary-safe" in with_box
     assert "without periodic images" in no_box, "a boxless cache was credited with a correction"
     assert "does not record which engine" in report._engine_methods_text("")
@@ -1797,4 +1797,52 @@ def test_the_manual_names_the_mechanism_settings_the_code_uses():
         assert shown in chapter, f"the chapter does not name {name}"
         written = int(shown.split("(")[1].split()[0])
         assert defaults[name].default == written, f"{name} is {defaults[name].default}, not {written}"
+
+
+# --------------------------------------------------------------------------- #
+# A seventh review, cut short by its own usage limit, left two findings in its log
+# --------------------------------------------------------------------------- #
+
+def test_a_supplied_box_is_a_box():
+    """--fallback-box gives the engine periodic images; the report must say so."""
+    from oligomer_analysis import report
+
+    meta = {"contact_mode": "min_atom", "cutoff_contact": 4.5}
+    with_fallback = dict(meta, fallback_box=[100.0, 100.0, 100.0, 90.0, 90.0, 90.0])
+    frames_box = np.tile([80.0, 80.0, 80.0, 90.0, 90.0, 90.0], (3, 1))
+    no_box = np.zeros((3, 6))
+    own = report._periodic_phrase(meta, frames_box)
+    fallback = report._periodic_phrase(with_fallback, no_box)
+    none_at_all = report._periodic_phrase(meta, no_box)
+    assert own == "with periodic-boundary-safe unwrapping"
+    assert "fallback box" in fallback and "without periodic images" not in fallback, \
+        "a cache whose contacts used a supplied box was called non-periodic"
+    assert "without periodic images" in none_at_all
+
+
+def test_a_lifetime_is_never_negative():
+    """A cache whose frames do not run forward still reports a real span."""
+    import matplotlib.pyplot as _plt
+
+    from synthetic import cache_from_cmaps
+
+    class _Pathway:
+        def __init__(self, n):
+            self.start_idx, self.duration = 0, n
+            self.sets = [frozenset({0, 1})] * n
+            self.label = "p"
+
+    for frames in ([10, 5, 0], [0, 5, 0], [0, 1, 100]):
+        f = np.array(frames)
+        cache = cache_from_cmaps([np.array([[0, 5], [5, 0]], dtype=np.int32)] * len(frames))
+        cache.frames = f
+        fig, ax = _plt.subplots()
+        monitor._draw_panel(fig, ax, 1, cache=cache, pathway=_Pathway(len(frames)), frames=f,
+                            sizes=np.full(len(frames), 2), inter_thresh=1,
+                            calibration={"time_per_frame": 0.5, "time_unit": "ns"})
+        said = [t.get_text() for t in ax.texts]
+        assert said and not any("-" in t for t in said), f"{frames}: {said}"
+        if sorted(frames) != list(frames):
+            assert said[0].startswith("seen over"), f"{frames} was given a lifetime: {said}"
+        _plt.close(fig)
 

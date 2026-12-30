@@ -837,7 +837,12 @@ def _closing_step(cache_frames, frames) -> tuple:
     step = _trajectory_step(cf if cf.size > 1 else frames)
     if step is not None:
         return int(step), True
-    last = int(np.asarray(frames)[-1])
+    # "The next analysed frame" only means something while the frames run
+    # forward: in a cache whose frames repeat or go backwards there is no next
+    # one, and the record is reported over the span it covers instead.
+    if cf.size > 1 and not bool(np.all(np.diff(cf.astype(np.int64)) > 0)):
+        return 0, False
+    last = int(np.max(np.asarray(frames)))
     later = cf[cf > last]
     if later.size:
         return int(np.min(later) - last), True
@@ -886,7 +891,10 @@ def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway
         # frame numbers themselves: first to last, plus the step that closes the
         # last state. Multiplying the number of analysed frames by one stride
         # said three frames for an oligomer seen at frames 0, 1 and 100.
-        spanned = int(frames[-1]) - int(frames[0]) + int(step) if len(frames) else 0
+        # First to last of the frames themselves, so a record whose frames are
+        # not in order is reported over the time it covers rather than with a
+        # negative lifetime.
+        spanned = (int(np.max(frames)) - int(np.min(frames)) + int(step)) if len(frames) else 0
         life = (f"{spanned} frames" if cal.time_per_frame is None
                 else f"{spanned * float(cal.time_per_frame):g} {cal.time_unit}")
         # Without a frame to close at, the number is the span between the first
