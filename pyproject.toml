@@ -49,7 +49,7 @@ dev = ["pytest"]
 # The CLI: Stage A precomputation, cache inspection, HTML reporting, and the
 # CoAnaPure-vs-MDAnalysis benchmark, all runnable from batch scripts.
 [project.scripts]
-coana = "oligomer_analysis.cli:main"
+coana = "oligomer_analysis.cli:console_main"
 
 [tool.setuptools.packages.find]
 where = ["."]

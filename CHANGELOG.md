@@ -19,8 +19,11 @@
   A whole-system selection (`selection='all'`) is still accepted, as in CoAnaPure.
 - The MDAnalysis engine printed a check mark that Windows cannot encode when
   output goes to a console or file in cp1252, so it crashed after saving the
-  cache. It now prints plain ASCII, and the `coana` command prints characters
-  its console cannot encode as escapes instead of stopping.
+  cache. It now prints plain ASCII. File and species names in messages are
+  written with non-ASCII characters as escapes, and the `coana` command (new
+  entry point `console_main`) sets its own console streams to write any other
+  character they cannot encode as an escape. `main()` no longer changes the
+  caller's streams.
 - `transition_counts`: the docstring claimed that every row and column of the
   count matrix balances. Steps from the `solution` state include the unselected
   fragments of splits as well as births, and equal overlaps go to the first
@@ -28,10 +31,11 @@
 - `build_cluster_transition_matrix` linked a cluster that shares no chain with
   any cluster of the next frame to the first of them (for example a dimer to an
   unrelated dimer, counted as 2 -> 2). Such a cluster is now counted as having
-  no successor (column 0). Results are unchanged when the cluster lists of
-  every frame cover the same complete set of chains, as `clusters_from_cmap`
-  returns them; they can change for prefiltered lists, such as the
-  `frames_clusters` of a default lineage build, which omit unclustered chains.
+  no successor (column 0). Results are unchanged when the clusters remaining
+  after `min_size` filtering cover the same complete set of chains in every
+  frame. Results can change for prefiltered lists, such as the
+  `frames_clusters` of a default lineage build, or when size filtering removes
+  all overlapping successors.
 - Messages that name a file, in both engines and in the report, timeline,
   HTML and CSV writers, escape non-ASCII characters, and the reported statistics
   file is the one actually written (`old.npz-dir/x.npz` gave a wrong name).

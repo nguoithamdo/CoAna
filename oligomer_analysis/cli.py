@@ -31,15 +31,13 @@ single frame number, or ``all``.
 
 from __future__ import annotations
 
-import contextlib
-
 from ._display import printable
 
 import argparse
 import json
 import os
 import sys
-from typing import Any, Iterator, List, Optional
+from typing import List, Optional
 
 __all__ = ["main"]
 
@@ -237,7 +235,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
         desc = ", ".join(
             f"{d['name']}:{d['beads']}x{d['count']}" for d in meta["species"]
         )
-        print(f"  species: {desc}")
+        print(f"  species: {printable(desc)}")
     extras = []
     if cache.class_cmaps is not None:
         extras.append(f"contact classes {cache.class_cmaps.shape[1]}x{cache.class_cmaps.shape[2]}")
@@ -371,12 +369,12 @@ def _cmd_species(args) -> int:
     print("\nfinal-frame contacts (unique pairs):")
     for a in range(smap.n_species):
         for b in range(a, smap.n_species):
-            print(f"  {smap.names[a]:>8s} - {smap.names[b]:<8s} {last[a, b]:10.0f}")
+            print(f"  {printable(smap.names[a]):>8s} - {printable(smap.names[b]):<8s} {last[a, b]:10.0f}")
     print("\nfinal-frame bound fraction:")
     for k, name in enumerate(smap.names):
         nb = int(df.iloc[-1][f"n_bound_{name}"])
         nf = int(df.iloc[-1][f"n_free_{name}"])
-        print(f"  {name:>8s} {nb:4d}/{nb + nf:<4d} ({100.0 * nb / max(nb + nf, 1):5.1f}%)")
+        print(f"  {printable(name):>8s} {nb:4d}/{nb + nf:<4d} ({100.0 * nb / max(nb + nf, 1):5.1f}%)")
 
     if args.out:
         df.to_csv(args.out, index=False)
@@ -948,8 +946,8 @@ def _cmd_mechanism(args) -> int:
         )
     n_host = int(smap.counts()[smap.index(host)])
     print(f"cache : {printable(args.cache)}")
-    print(f"guest : {guest} ({n_guest} chains)")
-    print(f"host  : {host} ({n_host} chains{'' if args.host else ', most abundant other species'})")
+    print(f"guest : {printable(guest)} ({n_guest} chains)")
+    print(f"host  : {printable(host)} ({n_host} chains{'' if args.host else ', most abundant other species'})")
     print(f"rule  : {args.mode} (commitment judged on "
           f"{'the guest' + chr(39) + 's own assembly' if args.mode == 'branch' else 'the whole lineage, 3.4.0 rule'})")
     print(f"filter: lineages lasting >= {args.lineage_min_duration} frame(s)")
@@ -1653,67 +1651,39 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-class _EscapingStream:
-    """Write what the wrapped stream cannot encode as backslash escapes."""
-
-    def __init__(self, stream: Any) -> None:
-        self._stream = stream
-
-    def write(self, text: str) -> int:
-        try:
-            return self._stream.write(text)
-        except UnicodeEncodeError:
-            return self._stream.write(text.encode("ascii", "backslashreplace").decode("ascii"))
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._stream, name)
-
-
-@contextlib.contextmanager
-def _never_fail_on_output() -> Iterator[None]:
-    """Print what the console cannot encode as escapes instead of stopping.
+def _escape_unencodable_console_output() -> None:
+    """Make the ``coana`` command write what its console cannot encode as escapes.
 
     On Windows a console or a redirected file often uses cp1252, which cannot
-    encode, for example, Greek letters in a file or species name that
-    ``coana`` reports. A stream that can be reconfigured gets the
-    ``backslashreplace`` error handler; any other is wrapped. Both are
-    restored on return, so calling :func:`main` from Python leaves the
-    caller's streams as they were.
+    encode, for example, Greek letters in a file or species name. Only the
+    process's own standard streams are changed, and only text streams that
+    support ``reconfigure``; a missing stream (``pythonw``) is left alone.
+    :func:`main` itself never changes the caller's streams.
     """
-    saved = {"stdout": sys.stdout, "stderr": sys.stderr}
-    restore_errors = []
-    for name, stream in saved.items():
+    for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
-        errors = getattr(stream, "errors", None)
-        if reconfigure is not None and isinstance(errors, str):
-            try:
-                reconfigure(errors="backslashreplace")
-                restore_errors.append((stream, errors))
-                continue
-            except (ValueError, OSError, TypeError, AttributeError):
-                pass
-        setattr(sys, name, _EscapingStream(stream))
-    try:
-        yield
-    finally:
-        for name, stream in saved.items():
-            setattr(sys, name, stream)
-        for stream, errors in restore_errors:
-            try:
-                stream.reconfigure(errors=errors)
-            except (ValueError, OSError, TypeError, AttributeError):
-                pass
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors="backslashreplace")
+        except (ValueError, OSError, TypeError, AttributeError, RuntimeError):
+            pass
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    with _never_fail_on_output():
-        argv = list(sys.argv[1:] if argv is None else argv)
-        if argv[:1] == ["benchmark"]:
-            # argparse.REMAINDER cannot capture a leading "--help"; forward verbatim.
-            return _cmd_benchmark(argparse.Namespace(rest=argv[1:]))
-        args = _build_parser().parse_args(argv)
-        return int(args.func(args) or 0)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["benchmark"]:
+        # argparse.REMAINDER cannot capture a leading "--help"; forward verbatim.
+        return _cmd_benchmark(argparse.Namespace(rest=argv[1:]))
+    args = _build_parser().parse_args(argv)
+    return int(args.func(args) or 0)
+
+
+def console_main() -> int:
+    """Entry point of the ``coana`` command and of ``python -m oligomer_analysis``."""
+    _escape_unencodable_console_output()
+    return main()
 
 
 if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
+    raise SystemExit(console_main())

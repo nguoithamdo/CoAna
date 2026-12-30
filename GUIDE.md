@@ -866,9 +866,10 @@ shows what a cache actually contains.
 **"The old MDAnalysis engine prints garbage / crashes on Windows."**
 Up to 3.10.1 that engine printed a check mark that a Windows console or a
 redirected output file cannot encode; run those versions with
-`PYTHONIOENCODING=utf-8`. From 3.10.2 messages that name a file write
-non-ASCII characters (such as Greek letters) as escapes, and `coana` prints any
-character its console cannot encode as an escape instead of stopping.
+`PYTHONIOENCODING=utf-8`. From 3.10.2 messages that name a file or a species
+write non-ASCII characters (such as Greek letters) as escapes, and the `coana`
+command writes any other character its console cannot encode as an escape
+instead of stopping.
 
 **"Can I trust a resumed / parallel cache?"**
 Yes — checkpoints are configuration-fingerprinted and every execution mode is
@@ -1127,10 +1128,11 @@ network readable when a run ends in one large aggregate; it is not absorbing,
 since a cluster that drops below N leaves it. A `solution` pseudo-state
 receives a step from every cluster with no successor and sends one to every
 next-frame cluster that no predecessor chose, which includes births and the
-unselected fragments of splits. Rows with outgoing observations normalise to
-conditional transition probabilities; a state never left stays a zero row,
-never uniform, because it has no measured dynamics. The transition matrix is
-also written as CSV.
+unselected fragments of splits. Rows with outgoing observations, including
+self-transitions, normalise to conditional transition probabilities; rows
+without outgoing observations stay zero, never uniform, because such a state
+has no measured dynamics. The CSV is a long-form edge table with counts and
+probabilities, filtered by `--min-count` like the GEXF edges.
 
 Python: `state_labels_by_frame`, `transition_counts`, `transition_matrix`,
 `transition_dataframe`, `write_lineage_gexf`, `write_transition_gexf`.

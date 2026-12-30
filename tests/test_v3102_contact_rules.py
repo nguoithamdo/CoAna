@@ -218,7 +218,8 @@ def test_coanapure_reports_a_non_ascii_trajectory_on_cp1252(tmp_path, monkeypatc
     assert b"\\u03b1" in stream.buffer.getvalue()
 
 
-def test_cli_survives_a_stream_without_reconfigure(tmp_path, monkeypatch):
+def test_cli_escapes_file_names_on_a_stream_without_reconfigure(tmp_path, monkeypatch):
+    """No stream setting is involved: the names are escaped in the message."""
     import codecs
     import io
     import sys
@@ -228,13 +229,81 @@ def test_cli_survives_a_stream_without_reconfigure(tmp_path, monkeypatch):
     cache = tmp_path / "\u03b1.npz"
     precompute_cache_pure(_cfg(pdb), str(cache), verbose=False)
     raw = io.BytesIO()
-    stream = codecs.getwriter("cp1252")(raw, errors="strict")
-    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(sys, "stdout", codecs.getwriter("cp1252")(raw, errors="strict"))
     out = tmp_path / "\u03b1_lineages.csv"
     assert main(["lineage", str(cache), "-o", str(out)]) == 0
     assert out.exists()
-    assert sys.stdout is stream  # restored on return
     assert b"\\u03b1" in raw.getvalue()
+
+
+def test_cli_escapes_names_even_on_a_utf8_stream(tmp_path, monkeypatch):
+    import io
+    import sys
+    from oligomer_analysis.cli import main
+
+    pdb = _centre_only_pdb(tmp_path)
+    cache = tmp_path / "\u03b1.npz"
+    cfg = PrecomputeConfig(topology_file=None, traj_file=str(pdb), frames=[0], cutoff_contact=6.5,
+                           intra_exclude=2, species_spec="\u03b1:2x2")
+    precompute_cache_pure(cfg, str(cache), verbose=False)
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert main(["info", str(cache)]) == 0
+    stream.flush()
+    text = stream.buffer.getvalue()
+    assert b"cache: " + str(cache).replace("\u03b1", "\\u03b1").encode() in text
+    assert b"species: \\u03b1:" in text
+    assert "\u03b1".encode("utf-8") not in text
+
+
+@pytest.mark.parametrize("argv,exits", [(["version"], False), (["--help"], True), (["no-such-command"], True)])
+def test_main_leaves_the_callers_streams_alone(monkeypatch, argv, exits):
+    import io
+    import sys
+    from oligomer_analysis.cli import main
+
+    shared = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", shared)
+    monkeypatch.setattr(sys, "stderr", shared)
+    if exits:
+        with pytest.raises(SystemExit):
+            main(argv)
+    else:
+        assert main(argv) == 0
+    assert sys.stdout is shared and sys.stderr is shared
+    assert shared.errors == "strict"
+
+
+def test_console_main_escapes_what_its_console_cannot_encode(tmp_path, monkeypatch):
+    import io
+    import sys
+    from oligomer_analysis import cli
+
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(sys, "argv", ["coana", "version"])
+    monkeypatch.setattr(cli, "main", lambda: print("\u03b1 \u2713") or 0)
+    assert cli.console_main() == 0
+    stream.flush()
+    assert stream.errors == "backslashreplace"
+    assert b"\\u03b1 \\u2713" in stream.buffer.getvalue()
+
+
+def test_console_main_runs_without_standard_streams(monkeypatch):
+    import sys
+    from oligomer_analysis import cli
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr(sys, "argv", ["coana", "version"])
+    assert cli.console_main() == 0
+
+
+def test_the_coana_command_uses_console_main():
+    root = Path(__file__).resolve().parents[1]
+    toml = (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'coana = "oligomer_analysis.cli:console_main"' in toml
+    assert "console_main" in (root / "oligomer_analysis" / "__main__.py").read_text(encoding="utf-8")
 
 
 def test_cluster_transition_matrix_needs_a_shared_chain():
