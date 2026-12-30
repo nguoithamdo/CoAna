@@ -162,3 +162,84 @@ def test_no_description_would_break_a_markdown_table():
 def test_the_fallback_is_honest():
     assert column_docs.describe("not_a_column_at_all") == column_docs.UNKNOWN
     assert column_docs.undocumented(["duration", "not_a_column_at_all"]) == ["not_a_column_at_all"]
+
+
+# --------------------------------------------------------------------------- #
+# The species guard can only work while its table lists match the writers
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture(scope="module")
+def species_tables(tmp_path_factory):
+    """Every table that writes per-species columns, for a two-species run."""
+    import pandas as pd
+
+    import oligomer_analysis as oa
+    from oligomer_analysis.compare import summarize_cache
+    from oligomer_analysis.predictors import segment_timeseries
+
+    work = tmp_path_factory.mktemp("species_tables")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs" / "manual" / "scripts"))
+    import make_demo_system
+
+    make_demo_system.build(work)
+    subprocess.run(
+        [sys.executable, "-m", "oligomer_analysis", "precompute", "--traj", str(work / "demo_mixture.gro"),
+         "--cutoff", "6.5", "--intra-exclude", "0", "--species", "A:8x12,B:4x6", "-o", str(work / "m.npz")],
+        check=True, capture_output=True,
+    )
+    cache = oa.load_cache(str(work / "m.npz"))
+    smap = oa.species.SpeciesMap.from_cache(cache)
+    result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2, species_map=smap)
+    return smap.names, {
+        "species": list(oa.species.composition_timeseries(cache, smap).columns),
+        "partition": list(oa.species.partition_coefficients(cache, smap, inter_thresh=1,
+                                                            min_size=2).columns),
+        "compare": list(pd.DataFrame([summarize_cache(cache, species_spec="A:8x12,B:4x6")]).columns),
+        "lineages": list(oa.lineage_summary_dataframe(result).columns),
+        "roots": list(oa.lineage.directed_fates(result).columns),
+        "segment_states": list(segment_timeseries(cache, result, inter_thresh=1,
+                                                  smallworld_min_size=3).columns),
+    }
+
+
+def test_the_guard_knows_every_species_column_each_table_writes(species_tables):
+    from oligomer_analysis.species import species_columns
+
+    names, tables = species_tables
+    for table, columns in tables.items():
+        predicted = set(species_columns(names, table))
+        written = {c for c in columns if any(n in c for n in names)}
+        assert predicted == written, (
+            f"{table}: the guard predicts {sorted(predicted - written)} that are not written and "
+            f"misses {sorted(written - predicted)}"
+        )
+
+
+def test_the_guard_knows_every_measurement_each_table_writes(species_tables):
+    """Otherwise a species named after one of them overwrites it unseen."""
+    from oligomer_analysis.species import _FIXED_COLUMNS_BY_TABLE, species_columns
+
+    names, tables = species_tables
+    for table, columns in tables.items():
+        generated = set(species_columns(names, table))
+        fixed = {c for c in columns if c not in generated}
+        listed = set(_FIXED_COLUMNS_BY_TABLE.get(table, ()))
+        assert fixed <= listed, f"{table}: not protected from a species named {sorted(fixed - listed)}"
+
+
+def test_a_species_named_after_a_measurement_of_any_table_is_refused(species_tables):
+    from oligomer_analysis.species import _FIXED_COLUMNS_BY_TABLE, _SPECIES_COLUMNS_BY_TABLE
+    from oligomer_analysis.species import parse_species_spec
+
+    for table, patterns in _SPECIES_COLUMNS_BY_TABLE.items():
+        for column in _FIXED_COLUMNS_BY_TABLE.get(table, ()):
+            for pattern in patterns:
+                prefix, _, suffix = pattern.partition("{s}")
+                if not column.startswith(prefix) or not column.endswith(suffix):
+                    continue
+                name = column[len(prefix):len(column) - len(suffix) or None]
+                if not name:
+                    continue
+                with pytest.raises(ValueError, match="cannot be told apart"):
+                    parse_species_spec(f"{name}:1x1,zz:1x1")
+

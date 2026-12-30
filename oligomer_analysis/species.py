@@ -104,11 +104,11 @@ def parse_species_spec(spec: str) -> List[Tuple[str, int, int]]:
 #: the partition table, and neither touches the other.
 _SPECIES_COLUMNS_BY_TABLE = {
     "species": ("n_bound_{s}", "n_free_{s}", "largest_{s}", "n_pure_{s}_clusters", "n_{s}_in_hetero"),
-    "partition": ("n_{s}", "x_{s}"),
+    "partition": ("n_{s}", "x_{s}", "K_{s}"),
     "compare": ("bound_fraction_{s}", "K_{s}", "K_{s}_sd", "K_{s}_host_ranked"),
     "lineages": ("n_{s}", "peak_{s}"),
     "roots": ("n_{s}_at_birth",),
-    "segment_features": ("n_{s}",),
+    "segment_states": ("n_{s}",),
 }
 
 #: What each of those tables writes whatever the species are. A species column
@@ -116,18 +116,24 @@ _SPECIES_COLUMNS_BY_TABLE = {
 #: called ``segments`` overwrote ``n_segments``.
 _FIXED_COLUMNS_BY_TABLE = {
     "species": ("frame", "n_clusters", "n_hetero_clusters", "largest_size", "largest_score"),
-    "partition": ("frame", "n_clusters", "largest_size", "host"),
-    "compare": ("run", "label", "species", "rank_agreement", "n_frames", "n_segments", "n_events",
-                "n_lineages", "n_roots", "largest_cluster_late", "largest_cluster_sem", "converged",
-                "geweke_z", "relative_drift", "autocorr_time", "bound_fraction_late", "error"),
-    "lineages": ("lineage_id", "classification", "class_label", "target_reached", "n_segments",
-                 "n_events", "max_size", "duration", "start_frame", "end_frame", "is_hetero",
-                 "hetero_fraction", "persistence_score", "growth_score", "contribution_score",
-                 "trap_score", "reversibility_score", "structural_score"),
-    "roots": ("root_id", "lineage_id", "start_idx", "start_frame", "initial_size", "fate",
-              "is_hetero_at_birth", "forward_span", "frames_to_target"),
-    "segment_features": ("segment_id", "lineage_id", "frame", "size", "contact_density",
-                         "mean_degree", "rg"),
+    "partition": ("frame", "cluster_size"),
+    "compare": ("label", "path", "n_frames", "n_chains", "frame_first", "frame_last",
+                "largest_cluster_final", "largest_cluster_late", "largest_cluster_max",
+                "bound_fraction_late", "ninter_late", "converged", "geweke_z", "relative_drift",
+                "autocorr_time", "largest_cluster_sem", "species", "rank_agreement", "n_lineages",
+                "n_on_pathway", "n_off_pathway", "on_fraction", "lineage_min_duration", "lineage_warnings",
+                "hetero_lineage_fraction", "on_fraction_hetero", "on_fraction_pure"),
+    "lineages": ("lineage_id", "classification", "class_label", "target_reached", "n_segments", "n_events",
+                 "max_size", "duration", "start_frame", "end_frame", "persistence_score", "growth_score",
+                 "target_contribution_score", "contribution_score", "trap_score", "reversibility_score",
+                 "structural_score", "representative_segment_id", "left_censored", "right_censored",
+                 "n_species_present", "is_hetero", "hetero_fraction"),
+    "roots": ("root_id", "lineage_id", "start_frame", "start_idx", "born_in_first_frame", "initial_size",
+              "reaches_target", "frames_to_target", "forward_max_size", "forward_end_idx", "forward_span",
+              "alive_at_end", "fate", "is_hetero_at_birth"),
+    "segment_states": ("segment_id", "lineage_id", "frame_idx", "frame", "size", "weighted_contacts",
+                       "contact_density", "mean_degree", "rg", "smallworld_S", "smallworld_C",
+                       "smallworld_L", "smallworld_Cr", "smallworld_Lr"),
 }
 
 
