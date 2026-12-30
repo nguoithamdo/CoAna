@@ -27,6 +27,11 @@ construction.
 
 ---
 
+> **A fuller manual.** `docs/manual` builds a PDF user manual with worked
+> examples, a figure gallery and generated command, Python and column
+> references; every command in it is run while it is built. Build it with
+> `python docs/manual/build.py`. This guide stays the quick reference.
+
 ## Contents
 
 1. [Concepts: what the toolkit computes](#1-concepts-what-the-toolkit-computes)
@@ -40,7 +45,7 @@ construction.
 9. [Publication layer: commitment, predictors, LLPS, hotspots](#9-publication-layer-commitment-predictors-llps-hotspots)
 10. [Tables and exports](#10-tables-and-exports)
 11. [Interactive temporal networks](#11-interactive-temporal-networks)
-12. [Plot calibration and display options](#12-plot-calibration-and-display-options)
+12. [Figures: house style, calibration and display options](#12-figures-house-style-calibration-and-display-options)
 13. [The one-command HTML report](#13-the-one-command-html-report)
 14. [Running on an HPC cluster](#14-running-on-an-hpc-cluster)
 15. [Validation and reliability](#15-validation-and-reliability)
@@ -701,16 +706,38 @@ size, frame window) and `make_lineage_temporal_animation(...)` renders an
 animated version. These are Plotly-based and therefore live in the notebook /
 exported HTML rather than in this static guide.
 
-## 12. Plot calibration and display options
+## 12. Figures: house style, calibration and display options
+
+Since 3.11 every figure CoAna draws follows one style, so figures from
+different commands can sit in the same paper: journal column widths (single
+3.25 in, one-and-a-half 5.0 in, double 7.0 in), 7-8 pt sans-serif text, the
+Okabe-Ito colour-blind-safe palette, no decorative titles or grids, units on
+every axis, and fonts embedded in vector output so a journal can edit the text.
+Fate colours (green on-pathway, orange-red off-pathway, grey uncertain) mean the
+same thing in every figure, in the HTML report and in the interactive page.
+
+```python
+from oligomer_analysis import coana_style, figure_size, save_figure, audit_figure
+
+save_figure(fig, "figures/fig3", formats=("pdf", "png", "svg"))  # 600 dpi, fonts embedded
+print(audit_figure(fig) or "no layout problems")                  # overlaps, clipping, font sizes
+
+with coana_style():                      # your own matplotlib settings are untouched outside
+    fig, ax = plt.subplots(figsize=figure_size("single", 2.2))
+```
+
+To switch the style off for the rest of a session, call `set_plot_style(False)`.
 
 Large aggregates (up to ~100 monomers) break naive plots. One
-`PlotCalibration` object fixes axes, ticks, matrix sizes, and network node
-sizes across *every* figure:
+`PlotCalibration` object fixes axes, ticks, matrix sizes, network node sizes
+and the time axis across *every* figure:
 
 ```python
 from oligomer_analysis import PlotCalibration
 
 cal = PlotCalibration(
+    time_per_frame=1.0, time_unit="ns",  # frame axes become time axes (3.11)
+    figure_width="double",               # "single", "onehalf" or "double" (3.11)
     max_oligomer_size=100,   # size axes end here
     size_tick_step=10,
     matrix_max_size=100,     # transition-matrix display cap
@@ -719,6 +746,10 @@ cal = PlotCalibration(
     pathway_label_mode="ordinal", # "oli8" instead of "oli8_16_20_25_26"
 )
 ```
+
+A cache does not store the trajectory's time step, so an axis reads in frames
+until you give `time_per_frame`; `coana report` takes `--time-per-frame` and
+`--time-unit` for the same reason.
 
 Pass `calibration=cal` to any plotting function. Related controls:
 

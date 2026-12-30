@@ -134,6 +134,11 @@ mechanism, section 18 for `features` and `compare-roots`, section 19 for
 against (`tests/test_v34_features.py`, `tests/test_v390_features.py`,
 `tests/test_survival.py`).
 
+For a longer treatment, `docs/manual` builds a PDF user manual: worked examples
+from trajectory to report, a gallery of every figure, and command, Python and
+column references generated from the package itself. Every command it shows is
+run while the manual is built (`python docs/manual/build.py`).
+
 ## New in 3.9 and 3.10: each oligomer's record, lifetimes and rates
 
 ```bash

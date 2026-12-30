@@ -1,5 +1,96 @@
 # Changelog
 
+## Unreleased (3.11.0 candidate)
+
+### Figures: one house style, and a manual
+
+Every figure CoAna draws now follows one style, so figures from different
+commands can sit in the same paper: journal column widths (single 3.25 in,
+one-and-a-half 5.0 in, double 7.0 in), 7-8 pt sans-serif text, the Okabe-Ito
+colour-blind-safe palette, no decorative titles or grids, units on every axis,
+and TrueType fonts in vector output so a journal can edit the text.
+
+- New in `oligomer_analysis.plotting_common`, and exported from the package:
+  `coana_style()` (a context manager that leaves your own matplotlib settings
+  untouched), `set_plot_style(False)` to switch the style off, `style_rc()`,
+  `new_figure()`, `figure_size()`, `save_figure()`, `label_panels()`,
+  `series_style()`, `integer_axis()`, `time_axis()`, `declutter_texts()`,
+  `audit_figure()`, `PALETTE`, `SERIES_COLORS`, `FIGURE_WIDTHS`.
+- `audit_figure(fig)` draws a figure and reports text that overlaps, falls
+  outside the page or uses a font outside 5-10 pt. The test suite runs it on
+  every figure the package produces.
+- `PlotCalibration` gains `time_per_frame`, `time_unit` and `figure_width`, so
+  any frame axis can be a time axis. A cache does not store the trajectory's
+  time step, so CoAna still never guesses it. `coana report` gains
+  `--time-per-frame` and `--time-unit`.
+- `resolve_plot_calibration` returns a copy. Before, passing `max_size=` to
+  `draw_transition_graph_from_prob` changed the calibration object you passed in.
+- No event colour repeats a fate colour, which matters where the lineage graph
+  draws both. The HTML report and the interactive network use the same colours
+  as the figures.
+- New `oligomer_analysis.column_docs`: what every column of the tables CoAna
+  writes means, with `describe()`, `columns_of()` and `undocumented()`.
+- New `docs/manual`: a 63-page PDF user manual whose commands are all run while
+  it is built, with the real output, figures drawn from those runs and checked,
+  and the command, Python and column references generated from the package.
+  Build it with `python docs/manual/build.py`.
+
+### Figures that were wrong
+
+- **Size-transition network**: the conditional probabilities were computed over
+  the block being drawn, after dissolution, monomers and sizes above the cap had
+  been cut away. A transition taken once in a hundred steps was drawn as
+  certain. They are now computed over every successor state.
+- **Node area** (`node_size_by="mass"`) was taken from whatever matrix was
+  passed, so a row-normalised matrix made the rarest size the largest node. It
+  now needs counts or joint probabilities, warns otherwise, and `node_size_mode`
+  (`out`, `in`, `total`) is honoured instead of ignored.
+- **Strided caches**: the dashboard's lifetime annotation and its mean-squared-
+  displacement lag axis were out by the stride.
+- **Pathway heat map**: the column grid came from the smallest gap between
+  analysed frames, so irregularly spaced frames were silently dropped (of frames
+  0, 3 and 5, only frame 0 survived). It now uses the greatest common divisor,
+  sizes the grid before building it, and refuses `max_frames` below 1.
+- **Colour scale**: a transition observed once was drawn in almost the same
+  white as one never observed. Cells that never happened are grey, and the
+  colour bar says so.
+- A constant feature column printed `r_s = nan` on the panel; it prints `n/a`.
+- Long arcs were drawn outside the panel, because `arc3` bends in display
+  pixels; the curvature now follows the axes.
+- A marker was drawn one frame after an oligomer ended, where the staircase is
+  only being closed.
+- `contact_ylim` and `contact_scale="log"` were overwritten by a forced zero.
+- `save_figure(fig, "fig_v3.11", formats=("png",))` wrote `fig_v3.png`.
+- The interactive timeline accepted a negative or non-finite time step.
+- Empty or single-frame input crashed four functions instead of reporting the
+  problem; a missing networkx left an empty figure open; `audit_figure` did not
+  look at inset axes.
+
+### Changes for users of 3.10.x
+
+- `plot_lineage_graph` defaults to `layout="time"` (segments on a time axis) and
+  labels only the ten largest segments. `layout="spring", show_labels="all"`
+  gives the 3.10 figure. It no longer needs networkx by default.
+- `network_plot_global` and `draw_transition_graph_from_prob` default to
+  `layout="arc"`, `node_size_by="mass"` and no title; edge weights are
+  conditional probabilities. The `label` node attribute of 3.10 is still written.
+- `plot_size_transition_matrix` defaults to a logarithmic colour scale and
+  raises `ValueError` on an unknown `normalise` value instead of ignoring it.
+- `plot_cluster_contacts`, `plot_total_contacts_per_frame`,
+  `plot_total_intercontacts_per_frame`, `plot_pathway_sizes` and
+  `network_plot_global` return their figure instead of `None` and take `show=`;
+  `monitor_oligomer_label` adds `"figure"` to the dict it returns;
+  `plot_on_off_pathway_dashboards` takes `show=`.
+- `figure_llps_coupling` always draws all three fate classes, in a fixed order,
+  with the count in the tick label, and draws each lineage beside its box.
+- `plot_pathway_presence_heatmap_safe` returns a regular time grid, so the
+  matrix and the frame list have a column for every step of that grid.
+- `plot_small_world_range` and `plot_panel9_style_snapshot` take `calibration`,
+  so their snapshot titles can read in physical time.
+- Default calibration values changed with the new style: `marker_size` 4.0 to
+  2.5, `line_width` 1.5 to 1.0, `node_size_min` 250 to 30, `node_size_max` 1800
+  to 420, `figsize` to the journal widths. Pass `figsize=` for the old sizes.
+
 ## Unreleased (3.10.2 candidate)
 
 - The MDAnalysis engine (`precompute_cache`) computes residue-centre contacts
