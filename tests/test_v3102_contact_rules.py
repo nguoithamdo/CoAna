@@ -329,6 +329,62 @@ def test_console_main_escapes_what_its_console_cannot_encode(tmp_path, monkeypat
     assert b"\\u03b1 \\u2713" in stream.buffer.getvalue()
 
 
+def test_console_main_escapes_its_error_stream_too(monkeypatch):
+    import io
+    import sys
+    from oligomer_analysis import cli
+
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+    err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    monkeypatch.setattr(sys, "argv", ["coana", "\u03b1_bad"])
+    with pytest.raises(SystemExit) as exc:
+        cli.console_main()
+    assert exc.value.code == 2
+    err.flush()
+    assert err.errors == "backslashreplace"
+    assert b"\\u03b1_bad" in err.buffer.getvalue()
+
+
+def test_checkpoint_mismatch_is_reported_as_such_on_cp1252(tmp_path, monkeypatch):
+    import io
+    import sys
+
+    pdb = _centre_only_pdb(tmp_path)
+    out = tmp_path / "\u03b1.npz"
+    ckpt = Path(str(out) + ".checkpoint.npz")
+    np.savez(ckpt, fingerprint=np.array("not this run", dtype=object))
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", stream)
+    precompute_cache_pure(_cfg(pdb), str(out), verbose=True, resume=True)
+    stream.flush()
+    text = stream.buffer.getvalue()
+    assert b"configuration changed" in text
+    assert b"codec can't encode" not in text
+    assert out.exists()
+
+
+@pytest.mark.parametrize("extra", [["--regions", "R1:1-1"]])
+def test_hotspots_header_on_a_strict_stream_without_reconfigure(tmp_path, monkeypatch, extra):
+    """Messages are escaped; tables (the default block table names species) are
+    the console's job, so the region mode is the one a strict stream can run."""
+    import codecs
+    import io
+    import sys
+    from oligomer_analysis.cli import main
+
+    pdb = _centre_only_pdb(tmp_path)
+    cache = tmp_path / "h.npz"
+    cfg = PrecomputeConfig(topology_file=None, traj_file=str(pdb), frames=[0], cutoff_contact=6.5,
+                           intra_exclude=2, species_spec="\u03b1:2x1,\u03b2:2x1", hotspot_blocks=1)
+    precompute_cache_pure(cfg, str(cache), verbose=False)
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", codecs.getwriter("cp1252")(raw, errors="strict"))
+    main(["hotspots", str(cache)] + extra)
+    assert b"pair  : \\u03b1 - \\u03b2" in raw.getvalue()
+
+
 def test_console_main_runs_without_standard_streams(monkeypatch):
     import sys
     from oligomer_analysis import cli

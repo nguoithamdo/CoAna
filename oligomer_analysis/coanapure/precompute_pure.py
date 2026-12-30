@@ -875,7 +875,7 @@ def _load_checkpoint(
             if str(d["fingerprint"].item()) != fingerprint:
                 if verbose:
                     print(
-                        f"  ignoring checkpoint {ckpt_path}: configuration changed "
+                        f"  ignoring checkpoint {printable(ckpt_path)}: configuration changed "
                         "(different trajectory, frames, cutoff, selection, ...).",
                         flush=True,
                     )

@@ -90,7 +90,7 @@ def _count_frames(traj: str, topology: Optional[str], verbose: bool) -> int:
         per_frame = n_atoms + 3
         if n_lines % per_frame:
             raise SystemExit(
-                f"error: cannot count frames of {traj} (irregular .gro); "
+                f"error: cannot count frames of {printable(traj)} (irregular .gro); "
                 "pass --frames explicitly"
             )
         return n_lines // per_frame
@@ -556,7 +556,7 @@ def _cmd_hotspots(args) -> int:
     a = args.species_a or (names[0] if names else 0)
     b = args.species_b or (names[1] if len(names) > 1 else a)
     print(f"cache : {printable(args.cache)}")
-    print(f"pair  : {a} - {b}")
+    print(f"pair  : {printable(a)} - {printable(b)}")
 
     regions = None
     if args.regions:
@@ -568,7 +568,7 @@ def _cmd_hotspots(args) -> int:
 
     if regions:
         table = region_contact_table(cache, a, b, regions)
-        print("\ncontacts by region of " + str(a) + " (enrichment > 1 = more than "
+        print("\ncontacts by region of " + printable(a) + " (enrichment > 1 = more than "
               "its share of the sequence):")
         print(table.to_string(index=False))
         blocks = hotspot_block_dataframe(cache, a, b, regions)
