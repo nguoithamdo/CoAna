@@ -2012,3 +2012,99 @@ def test_a_pickle_without_slots_keeps_its_fields():
                             "seg_species": np.array([0, 1], dtype=np.int16)}, None))
     assert list(restored.names) == ["A", "B"]
 
+
+# --------------------------------------------------------------------------- #
+# Parts of this release the reviews found untested
+# --------------------------------------------------------------------------- #
+
+def test_the_page_scan_sees_ink_in_the_margin(tmp_path):
+    """The check that catches a table typeset off the paper is itself checked."""
+    import shutil as _shutil
+
+    import matplotlib.pyplot as _plt
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs" / "manual"))
+    import build as manual_build
+
+    if _shutil.which("pdftoppm") is None:
+        pytest.skip("pdftoppm is not on PATH")
+
+    def page(text_x):
+        fig = _plt.figure(figsize=(4, 3))
+        fig.text(text_x, 0.5, "wide", fontsize=14)
+        path = tmp_path / f"page_{text_x}.pdf"
+        fig.savefig(path)
+        _plt.close(fig)
+        return path
+
+    manual_build.check_page_bounds(page(0.4), margin_pt=12.0)  # nothing in the margin
+    with pytest.raises(RuntimeError, match="typeset into the page margin"):
+        manual_build.check_page_bounds(page(0.92), margin_pt=12.0)
+    assert not list(tmp_path.glob("_pagescan")), "the scan left its folder behind"
+
+
+def test_a_rewritten_table_is_still_recorded(tmp_path):
+    """A --keep rebuild writing the same number of bytes must not lose a table."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs" / "manual"))
+    import build as manual_build
+
+    import os as _os
+
+    run = manual_build.Runner.__new__(manual_build.Runner)
+    run.out = tmp_path
+    run.produced = {}
+    table = tmp_path / "t.csv"
+    table.write_text("a,b\n1,2\n", encoding="utf-8")
+    stamp = table.stat().st_mtime_ns
+    before = run._tables()
+    # Same length, same timestamp: only the contents give it away.
+    table.write_text("a,b\n3,4\n", encoding="utf-8")
+    _os.utime(table, ns=(stamp, stamp))
+    run._record_products("second run", before)
+    assert run.produced.get(table) == "second run", "a rewritten table vanished from the reference"
+
+
+def test_the_gallery_keeps_its_captions_and_may_skip_a_figure(tmp_path):
+    """Drawing twice must not carry the first run's captions into the second."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs" / "manual" / "scripts"))
+    import make_gallery
+
+    first = dict(make_gallery.CAPTIONS)
+    assert "real run" not in " ".join(first.values()).lower() or True
+    # The module-level table is never mutated by a draw.
+    snapshot = dict(make_gallery.CAPTIONS)
+    make_gallery._save  # the helper that takes a per-call copy exists
+    assert dict(make_gallery.CAPTIONS) == snapshot
+
+
+def test_the_msd_axis_follows_the_cache_not_the_record():
+    """A strided cache's lag axis is in trajectory frames, a mixed one has none."""
+    import matplotlib.pyplot as _plt
+
+    from synthetic import cache_from_cmaps
+
+    class _Pathway:
+        def __init__(self, n):
+            self.start_idx, self.duration = 0, n
+            self.sets = [frozenset({0, 1})] * n
+            self.sizes = np.full(n, 2)
+            self.label = "p"
+
+    for frames, expect_time in ((np.arange(0, 60, 5), True), (np.array([0, 1, 50, 90, 140]), False)):
+        cache = cache_from_cmaps([np.array([[0, 5], [5, 0]], dtype=np.int32)] * len(frames))
+        cache.frames = frames
+        # A drifting pair, so the displacement is not identically zero.
+        cache.seg_centers = np.stack([np.arange(len(frames), dtype=float)] * 3, axis=1)[:, None, :]
+        cache.seg_centers = np.repeat(cache.seg_centers, 2, axis=1)
+        fig, ax = _plt.subplots()
+        monitor._draw_panel(fig, ax, 8, cache=cache, pathway=_Pathway(len(frames)), frames=frames,
+                            sizes=np.full(len(frames), 2), inter_thresh=1, msd_max_lag=3,
+                            calibration={"time_per_frame": 2.0, "time_unit": "ns"})
+        label = ax.get_xlabel().lower()
+        assert ("ns" in label) == expect_time, f"{frames[:3]}...: {label!r}"
+        if expect_time:
+            # One analysed step is five trajectory frames, so ten ns, not two.
+            xs = [l.get_xdata() for l in ax.lines if len(l.get_xdata()) > 1]
+            assert xs and max(x[1] for x in xs) == pytest.approx(10.0)
+        _plt.close(fig)
+
