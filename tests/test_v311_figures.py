@@ -1750,3 +1750,51 @@ def test_a_campaign_reads_only_metadata_to_find_its_species(tmp_path, monkeypatc
                            descriptor_fn=lambda n: {"salt": 150}, include_lineage=False)
     assert len(loads) == 2, f"each run was read {len(loads) / 2:g} times"
 
+
+def test_the_manuals_fate_example_is_what_the_classifier_gives():
+    """Chapter 3 names settings and three fates; the code must agree."""
+    import oligomer_analysis as oa
+    from synthetic import cache_from_cmaps
+
+    nseg = 14
+
+    def cmap(groups):
+        m = np.zeros((nseg, nseg), dtype=np.int32)
+        for members in groups:
+            members = sorted(members)
+            for i, a in enumerate(members):
+                for b in members[i + 1:]:
+                    m[a, b] = m[b, a] = 5
+        return m
+
+    frames = [[{0, 1}, set(range(2, min(4 + t, 8))), set(range(8, min(10 + t // 2, 12)))]
+              for t in range(8)]
+    cache = cache_from_cmaps([cmap(g) for g in frames])
+    result = oa.build_lineages_from_cache(
+        cache, inter_thresh=1, cluster_min_size=2,
+        target_config=oa.TargetStateConfig(min_size=6, min_duration=2))
+    assert sorted(lin.classification for lin in result.lineages) == \
+        ["off-pathway", "on-pathway", "uncertain"], "the chapter's three fates"
+    roots = oa.lineage.directed_fates(result)
+    assert sorted(roots["fate"]) == ["on-pathway", "uncertain", "uncertain"]
+    assert all(roots["born_in_first_frame"]), "the chapter says the survival analysis leaves them out"
+    at_default = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+    assert not any(lin.target_reached for lin in at_default.lineages), \
+        "the chapter says the default target is not reached in this run"
+
+
+def test_the_manual_names_the_mechanism_settings_the_code_uses():
+    import inspect
+
+    from oligomer_analysis import mechanism
+
+    chapter = (Path(__file__).resolve().parents[1] / "docs" / "manual" / "chapters"
+               / "06_example_mixture.md").read_text(encoding="utf-8")
+    defaults = inspect.signature(mechanism.residence_events).parameters
+    for name, shown in (("growth_min", "`growth_min` (1 chain)"),
+                        ("after_window", "`after_window` (10 frames)"),
+                        ("end_tolerance", "`end_tolerance` (1 frame)")):
+        assert shown in chapter, f"the chapter does not name {name}"
+        written = int(shown.split("(")[1].split()[0])
+        assert defaults[name].default == written, f"{name} is {defaults[name].default}, not {written}"
+
