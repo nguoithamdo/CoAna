@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased (3.10.2 candidate)
+
+- The MDAnalysis engine (`precompute_cache`) computes residue-centre contacts
+  only. It silently ignored `contact_mode='min_atom'`, `selection`,
+  `species_spec`, `contact_classes` and `hotspot_blocks`, and so returned a
+  residue-centre cache of the whole system when asked for something else. It
+  now raises `ValueError` naming the setting and pointing to
+  `precompute_cache_pure`, and records `contact_mode` and `engine` in the cache
+  metadata. The command line always used CoAnaPure and is not affected.
+- The help of `--contact-mode` and a comment in `PrecomputeConfig` claimed that
+  `min_atom` always finds at least as many contacts as `residue_cog`. That is
+  false: a residue centre can lie within the cutoff while every atom pair lies
+  outside it. Both texts now say that neither contact set contains the other.
+- Tests: `tests/test_v3102_contact_rules.py`.
+
 ## 3.10.1 — 2026-12-08
 
 Corrections to the 3.9 and 3.10 analyses, found by an independent code review

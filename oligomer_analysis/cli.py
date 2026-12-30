@@ -1173,8 +1173,9 @@ def _build_parser() -> argparse.ArgumentParser:
         help="how a contact is decided: 'residue_cog' (default) uses the "
              "distance between residue centres of geometry; 'min_atom' uses the "
              "minimum distance over all atom pairs, the convention used by "
-             "OLIGAMIX, ATRANET and most of the aggregation literature. At a "
-             "fixed cutoff 'min_atom' finds at least as many contacts.")
+             "OLIGAMIX, ATRANET and most of the aggregation literature. The two "
+             "rules can select different residue pairs at the same cutoff; "
+             "neither contact set contains the other in general.")
     p.add_argument("--broadcast-box", action="store_true",
                    help="apply the first CRYST1 box to every frame (physically "
                         "correct PBC for constant-volume runs; default keeps "

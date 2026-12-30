@@ -1,0 +1,79 @@
+# Copyright (c) 2026 Nguyen Truong Co
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""3.10.2: the two contact rules are not nested, and the MDAnalysis engine
+refuses settings that only CoAnaPure implements instead of ignoring them."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from oligomer_analysis import PrecomputeConfig, load_cache
+from oligomer_analysis.coanapure import precompute_cache_pure
+
+
+def _centre_only_pdb(tmp_path):
+    """Two 2-atom chains whose residue centres are 6.4 A apart while their
+    closest atoms are 7.03 A apart (the geometry of a centre-only contact)."""
+    chains = (("A", ((47.0, 50.0, 50.0), (53.0, 50.0, 50.0))),
+              ("B", ((49.9, 56.4, 50.0), (50.1, 56.4, 50.0))))
+    lines = ["CRYST1  100.000  100.000  100.000  90.00  90.00  90.00 P 1           1"]
+    serial = 0
+    for chain, atoms in chains:
+        for x, y, z in atoms:
+            serial += 1
+            lines.append(
+                "ATOM  {:5d} {:<4s} {:>3s} {:1s}{:4d}    "
+                "{:8.3f}{:8.3f}{:8.3f}  1.00  0.00".format(serial, "BB", "ALA", chain, 1, x, y, z))
+        lines.append("TER")
+    lines.append("END")
+    path = tmp_path / "centre_only.pdb"
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def _cfg(pdb, **kw):
+    return PrecomputeConfig(topology_file=None, traj_file=str(pdb), frames=[0], cutoff_contact=6.5,
+                            intra_exclude=2, segment_mode="atom_blocks", atoms_per_monomer=2,
+                            n_monomers=2, **kw)
+
+
+@pytest.mark.parametrize("mode,expect_contact", [("residue_cog", True), ("min_atom", False)])
+def test_a_centre_contact_need_not_be_an_atom_contact(tmp_path, mode, expect_contact):
+    """With test_contact_mode_changes_what_counts_as_a_contact (the opposite
+    case), this shows that neither rule's contact set contains the other."""
+    pdb = _centre_only_pdb(tmp_path)
+    out = tmp_path / f"{mode}.npz"
+    precompute_cache_pure(_cfg(pdb, contact_mode=mode), str(out), verbose=False)
+    contacts = int(np.asarray(load_cache(str(out)).cmaps[0])[0, 1])
+    assert (contacts > 0) is expect_contact, (mode, contacts)
+
+
+@pytest.mark.parametrize("setting", [
+    {"contact_mode": "min_atom"},
+    {"selection": "resname ALA"},
+    {"species_spec": "A:2x2"},
+    {"contact_classes": True},
+    {"hotspot_blocks": 1},
+])
+def test_mdanalysis_engine_refuses_coanapure_only_settings(tmp_path, setting):
+    pytest.importorskip("MDAnalysis")
+    from oligomer_analysis.precompute import precompute_cache
+
+    pdb = _centre_only_pdb(tmp_path)
+    with pytest.raises(ValueError, match="precompute_cache_pure"):
+        precompute_cache(_cfg(pdb, n_jobs=1, chunk_size=1, **setting), str(tmp_path / "x.npz"))
+    assert not (tmp_path / "x.npz").exists()
+
+
+def test_mdanalysis_engine_records_its_contact_rule(tmp_path):
+    pytest.importorskip("MDAnalysis")
+    from oligomer_analysis.precompute import precompute_cache
+
+    pdb = _centre_only_pdb(tmp_path)
+    out = tmp_path / "mda.npz"
+    precompute_cache(_cfg(pdb, n_jobs=1, chunk_size=1), str(out))
+    cache = load_cache(str(out))
+    assert cache.meta.get("contact_mode") == "residue_cog"
+    assert cache.meta.get("engine") == "mdanalysis"
+    # same residue-centre contact as CoAnaPure on this geometry
+    assert int(np.asarray(cache.cmaps[0])[0, 1]) > 0

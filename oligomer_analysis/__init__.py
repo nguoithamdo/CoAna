@@ -179,7 +179,10 @@ def precompute_cache(*args, **kwargs):
     on machines where only cached `.npz` analysis is needed.  The default Stage A
     engine is :func:`precompute_cache_pure` (CoAnaPure), which needs no
     MDAnalysis and reads PDB, GRO, and TRR trajectories directly; use this
-    function for other formats or to cross-validate the two engines.
+    function for other formats or to cross-validate the two engines. It
+    computes residue-centre contacts only, and raises ``ValueError`` for the
+    settings only CoAnaPure implements (``contact_mode='min_atom'``,
+    ``selection``, ``species_spec``, ``contact_classes``, ``hotspot_blocks``).
     """
     try:
         from .precompute import precompute_cache as _precompute_cache

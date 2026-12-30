@@ -390,8 +390,43 @@ def _precompute_chunk(cfg: PrecomputeConfig, frames_chunk: List[int]) -> List[Fr
     ]
 
 
+def _unsupported_settings(cfg: PrecomputeConfig) -> List[str]:
+    """Settings of ``cfg`` that only CoAnaPure implements.
+
+    This engine computes residue-centre contacts on the whole system. Ignoring
+    any of these settings would silently give a different cache, so
+    :func:`precompute_cache` refuses them.
+    """
+    bad = []
+    mode = getattr(cfg, "contact_mode", "residue_cog")
+    if mode != "residue_cog":
+        bad.append(f"contact_mode={mode!r}")
+    if getattr(cfg, "selection", None):
+        bad.append("selection")
+    if getattr(cfg, "species_spec", None):
+        bad.append("species_spec")
+    if getattr(cfg, "contact_classes", False):
+        bad.append("contact_classes")
+    if getattr(cfg, "hotspot_blocks", None):
+        bad.append("hotspot_blocks")
+    return bad
+
+
 def precompute_cache(cfg: PrecomputeConfig, out_npz: str) -> None:
-    """Run Stage A and save a compressed cache plus per-frame CSV statistics."""
+    """Run Stage A and save a compressed cache plus per-frame CSV statistics.
+
+    The MDAnalysis engine computes residue-centre contacts (``contact_mode=
+    'residue_cog'``) only. Closest-atom contacts, atom selection, species
+    declarations, contact classes and hotspot maps need
+    :func:`~oligomer_analysis.coanapure.precompute_cache_pure`; asking this
+    engine for any of them raises ``ValueError``.
+    """
+    bad = _unsupported_settings(cfg)
+    if bad:
+        raise ValueError(
+            "the MDAnalysis engine (precompute_cache) supports residue-centre contacts only and "
+            f"cannot apply: {', '.join(bad)}. Use precompute_cache_pure (CoAnaPure) for these settings."
+        )
     chunks = _chunkify(cfg.frames, cfg.chunk_size)
     print(f"• Precompute: {len(cfg.frames)} frames, chunk_size={cfg.chunk_size}, n_jobs={cfg.n_jobs}")
 
@@ -412,6 +447,8 @@ def precompute_cache(cfg: PrecomputeConfig, out_npz: str) -> None:
         "topology_file": cfg.topology_file,
         "traj_file": cfg.traj_file,
         "cutoff_contact": cfg.cutoff_contact,
+        "contact_mode": "residue_cog",
+        "engine": "mdanalysis",
         "intra_exclude": cfg.intra_exclude,
         "nseg": int(topo_cache0["nseg"]),
         "segids": topo_cache0["segids"],

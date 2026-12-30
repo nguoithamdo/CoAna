@@ -28,13 +28,13 @@ class PrecomputeConfig:
     intra_exclude: int
 
     # How a contact is decided:
-    #   "residue_cog" : distance between residue centres of geometry (default;
-    #                   every cache and published number so far uses this)
+    #   "residue_cog" : distance between residue centres of geometry (default)
     #   "min_atom"    : minimum distance over all atom pairs of the two
     #                   residues, which is the convention used by OLIGAMIX,
-    #                   ATRANET and most of the aggregation literature.
-    # A centroid is never closer than the closest atoms, so at a fixed cutoff
-    # "min_atom" finds at least as many contacts as "residue_cog".
+    #                   ATRANET and most of the aggregation literature
+    #                   (CoAnaPure only; the MDAnalysis engine refuses it).
+    # The two rules can select different residue pairs at the same cutoff:
+    # neither contact set is guaranteed to contain the other.
     contact_mode: str = "residue_cog"
     n_jobs: int = 1
     chunk_size: int = 10
