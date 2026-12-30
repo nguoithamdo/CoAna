@@ -338,17 +338,25 @@ def compare_caches(
     # whole table, even where another run has only species A: a descriptor of
     # that name would put a condition and a measurement in one column.
     campaign_species: List[str] = []
-    for cache in caches:
-        try:
-            from .species import SpeciesMap
+    if descriptor_fn is not None:
+        from .cache_io import read_cache_meta
+        from .species import parse_species_spec
 
-            loaded = cache if hasattr(cache, "meta") else load_cache(str(cache))
-            if kwargs.get("species_spec") is not None or loaded.meta.get("species"):
-                for name in SpeciesMap.from_cache(loaded, spec=kwargs.get("species_spec")).names:
+        for cache in caches:
+            try:
+                # Only the metadata: the arrays of every run in a sweep are not
+                # read to find out what its species are called.
+                meta = cache.meta if hasattr(cache, "meta") else read_cache_meta(str(cache))
+                if kwargs.get("species_spec") is None and not meta.get("species"):
+                    continue
+                stored = meta.get("species") or []
+                names = ([str(d["name"]) for d in stored] if stored
+                         else [n for n, _b, _c in parse_species_spec(kwargs["species_spec"])])
+                for name in names:
                     if name not in campaign_species:
                         campaign_species.append(name)
-        except Exception:  # noqa: BLE001 - an unreadable cache is reported per row below
-            continue
+            except Exception:  # noqa: BLE001 - an unreadable cache is reported per row below
+                continue
     reserved = species_columns(campaign_species, "compare") if len(campaign_species) > 1 else []
     for cache, label in zip(caches, labels):
         name = label

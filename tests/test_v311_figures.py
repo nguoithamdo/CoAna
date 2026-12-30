@@ -1733,3 +1733,20 @@ def test_a_result_can_still_be_built_from_positional_arguments():
     r = LineageTrackingResult([[]], [], [], [], TargetStateConfig(), None, ["a warning"])
     assert r.warnings == ["a warning"] and r.inter_thresh is None
 
+
+def test_a_campaign_reads_only_metadata_to_find_its_species(tmp_path, monkeypatch):
+    """Reserving the campaign's columns may not re-read every contact map."""
+    from oligomer_analysis import cache_io, compare
+    from synthetic import cache_from_cmaps
+
+    cache = cache_from_cmaps([np.array([[0, 1], [1, 0]], dtype=np.int32)] * 3)
+    cache.meta["species"] = [dict(name="A", beads=1, count=2)]
+    path = tmp_path / "c.npz"
+    cache_io.save_contact_cache(cache, path, save_csv_stats=False)
+    loads = []
+    real = cache_io.load_cache
+    monkeypatch.setattr(compare, "load_cache", lambda p: (loads.append(str(p)), real(p))[1])
+    compare.compare_caches([path, path], labels=["a", "b"],
+                           descriptor_fn=lambda n: {"salt": 150}, include_lineage=False)
+    assert len(loads) == 2, f"each run was read {len(loads) / 2:g} times"
+

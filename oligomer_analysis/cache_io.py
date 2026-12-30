@@ -125,6 +125,17 @@ def _read_meta_json(z) -> Dict:
     return meta
 
 
+def read_cache_meta(npz_path: str | Path) -> Dict:
+    """Just the metadata of a cache file, without reading its arrays.
+
+    A campaign that only needs the species of each run would otherwise load
+    every contact map to find them, which on a sweep of large caches costs more
+    than the analysis it is preparing for.
+    """
+    with np.load(str(npz_path), allow_pickle=False) as z:
+        return _read_meta_json(z)
+
+
 def load_cache(npz_path: str | Path) -> ContactCache:
     """Load a Stage A cache from disk (or from an open binary file).
 
