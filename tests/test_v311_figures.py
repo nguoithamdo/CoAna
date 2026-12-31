@@ -2732,8 +2732,17 @@ def test_two_runs_may_not_write_one_column_with_two_meanings(tmp_path):
         path = tmp_path / f"c{i}.npz"
         cache_io.save_contact_cache(cache, path, save_csv_stats=False)
         paths.append(path)
-    with _pytest.raises(ValueError, match="different"):
+    with _pytest.raises(ValueError, match="different") as raised:
         compare.compare_caches(paths, labels=["one", "two"], include_lineage=False)
+    # The message names the two readings, and they come from the patterns that
+    # wrote the column, not from reading the name: K_A_host_ranked of species A
+    # must not be mistaken for K of a species called A_host_ranked.
+    said = str(raised.value)
+    assert "K_A_sd" in said and "K_{s}_sd" in said and "K_{s}" in said, said
+    from oligomer_analysis.species import species_column_meanings
+
+    assert species_column_meanings(["A", "B"], "compare")["K_A_host_ranked"] == \
+        ("K_{s}_host_ranked", "A")
     # Each run on its own is legitimate.
     for path, label in zip(paths, ["one", "two"]):
         compare.compare_caches([path], labels=[label], include_lineage=False)

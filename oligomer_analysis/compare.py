@@ -36,7 +36,8 @@ from .convergence import assess_convergence
 from .graph_tools import clusters_from_cmap
 from .lineage import build_lineages_from_cache, filter_lineages
 from .models import TargetStateConfig
-from .species import _FIXED_COLUMNS_BY_TABLE as _FIXED_BY_TABLE, species_columns
+from .species import (_FIXED_COLUMNS_BY_TABLE as _FIXED_BY_TABLE, species_column_meanings,
+                      species_columns)
 
 #: Every column the campaign table writes whatever the species are.
 _FIXED_COMPARE_COLUMNS = tuple(_FIXED_BY_TABLE["compare"])
@@ -370,25 +371,25 @@ def compare_caches(
                     names = [str(d["name"]) for d in (meta.get("species") or [])]
                 if not names:
                     continue
-                written = ([f"bound_fraction_{n}" for n in names] if len(names) == 1
-                           else species_columns(names, "compare"))
+                meanings = species_column_meanings(names, "compare")
+                if len(names) == 1:
+                    # A single-species run writes only the bound fraction.
+                    meanings = {c: m for c, m in meanings.items()
+                                if c.startswith("bound_fraction_")}
                 run_name = str(campaign_label) if campaign_label is not None else str(cache)
-                for column in written:
+                for column, meaning in meanings.items():
                     if descriptor_fn is not None and column not in reserved:
                         reserved.append(column)
-                    # What the column means here: the species it belongs to and
-                    # the quantity, taken from the longest name it ends with.
-                    owner = max((n for n in names if column.endswith(n)
-                                 or f"_{n}_" in f"_{column}_"), key=len, default="")
-                    quantity = column[: len(column) - len(owner)].rstrip("_") if owner else column
-                    meaning = (owner, quantity)
+                    # The pattern that wrote the column is its meaning; reading
+                    # it off the name cannot tell K_{s}_sd of A from K_{s} of
+                    # a species called A_sd.
                     earlier = written_by.get(column)
                     if earlier is None:
                         written_by[column] = (run_name, meaning)
                     elif earlier[1] != meaning:
                         clashes.append(
-                            f"{column!r} is {meaning[1]} of species {meaning[0]!r} in run "
-                            f"{run_name!r} but {earlier[1][1]} of species {earlier[1][0]!r} "
+                            f"{column!r} is {meaning[0]} of species {meaning[1]!r} in run "
+                            f"{run_name!r} but {earlier[1][0]} of species {earlier[1][1]!r} "
                             f"in run {earlier[0]!r}")
             except Exception:  # noqa: BLE001 - an unreadable cache is reported per row below
                 continue

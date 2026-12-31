@@ -158,6 +158,27 @@ def species_columns(names, table: str) -> List[str]:
     return made
 
 
+def species_column_meanings(names, table: str) -> Dict[str, Tuple[str, str]]:
+    """Column -> (the pattern that wrote it, the species it belongs to).
+
+    The pattern is the meaning: ``K_A_sd`` is ``K_{s}_sd`` of species ``A`` in
+    one run and ``K_{s}`` of species ``A_sd`` in another, and no amount of
+    reading the name tells the two apart without the species list. Where one
+    name is written by two patterns of the same table, the first is kept; that
+    is the within-run collision :func:`species_column_clashes` reports.
+    """
+    names = [str(n) for n in names]
+    meanings: Dict[str, Tuple[str, str]] = {}
+    for pattern in _SPECIES_COLUMNS_BY_TABLE.get(table, ()):
+        for name in names:
+            meanings.setdefault(pattern.format(s=name), (pattern, name))
+    if table == "species":
+        for i, a in enumerate(names):
+            for b in names[i:]:
+                meanings.setdefault(f"contacts_{a}_{b}", ("contacts_{s}_{s2}", f"{a},{b}"))
+    return meanings
+
+
 def species_column_clashes(names) -> Dict[str, List[str]]:
     """Columns these species would write twice, per table, with what collides.
 
