@@ -337,7 +337,13 @@ DESCRIPTIONS: Dict[str, str] = {
                               "row sums this over its segments.",
 
     # --- survival ------------------------------------------------------------------------ #
-    "survival": "Kaplan-Meier estimate of the fraction of oligomers still alive at this time.",
+    "survival": (
+        "Kaplan-Meier estimate of the fraction still in the risk set at this time. In "
+        "`survival_table.csv` that is the oligomers still alive. In `time_to_target.csv`, "
+        "where reaching the target and dissolving compete, it is the roots that have done "
+        "neither: a root that reached the target leaves the risk set, so this falling to "
+        "zero while `cif_target` rises means the roots arrived, not that they dissolved."
+    ),
     "se": "Greenwood standard error of the survival estimate.",
     "ci_lower": "lower end of the log-log confidence band for the survival estimate.",
     "ci_upper": "upper end of that band.",
@@ -595,7 +601,6 @@ _TABLE_OF_FILE = {
     "lineages.csv": "lineages",
     "roots.csv": "roots",
     "directed_fates.csv": "roots",
-    "root_routes.csv": "roots",
     "segment_states.csv": "segment_states",
     "segment_timeseries.csv": "segment_states",
     "segment_series.csv": "segment_states",
@@ -612,7 +617,10 @@ _TABLE_OF_FILE = {
     "per_size_rates.csv": PLAIN,
     "segment_features.csv": PLAIN,
     "lineage_features.csv": PLAIN,
+    "root_routes.csv": PLAIN,
     "root_match.csv": PLAIN,
+    "root_match_stride.csv": PLAIN,
+    "root_match_thresh.csv": PLAIN,
     "convergence.csv": PLAIN,
     "transitions.csv": PLAIN,
 }

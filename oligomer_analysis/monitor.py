@@ -837,6 +837,11 @@ def _closing_step(cache_frames, frames) -> tuple:
     long, when all that is known is that it was gone by frame 100.
     """
     cf = np.asarray(cache_frames)
+    # Present in the first analysed frame: its age is unknown, however it ends,
+    # which is the left censoring the survival analysis records and the manual
+    # explains. The span is a lower bound, not a lifetime.
+    record_first = int(np.min(frames)) if np.size(frames) else None
+    left_censored = bool(cf.size and record_first is not None and record_first <= int(np.min(cf)))
     # "The next analysed frame" only means something while the frames run
     # forward: in a cache whose frames repeat or go backwards there is no next
     # one, and the record is reported over the span it covers instead.
@@ -851,7 +856,7 @@ def _closing_step(cache_frames, frames) -> tuple:
         return 0, False
     step = _trajectory_step(cf if cf.size > 1 else record)
     if step is not None:
-        return int(step), True
+        return int(step), not left_censored
     if record.size < 2:
         # One observation on an irregular cache: the next analysed frame may be
         # far away, and nothing says the record lasted into the gap.
@@ -865,7 +870,7 @@ def _closing_step(cache_frames, frames) -> tuple:
         return 0, False
     own = int(np.min(gaps))
     if next_gap <= own:
-        return next_gap, True
+        return next_gap, not left_censored
     return own, False
 
 

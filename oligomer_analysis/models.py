@@ -426,6 +426,7 @@ class LineageTrackingResult:
     # last because code that builds a result positionally passed its warnings
     # into whatever field came before them.
     inter_thresh: Optional[int] = None
+    cluster_min_size: Optional[int] = None
 
     @property
     def segment_dict(self) -> Dict[str, OligomerSegment]:

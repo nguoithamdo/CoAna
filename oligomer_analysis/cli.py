@@ -228,8 +228,21 @@ def _cmd_info(args: argparse.Namespace) -> int:
     print(f"  nseg   : {meta.get('nseg')} monomers, segment_mode={meta.get('segment_mode')}")
     print(f"  cmaps  : {cache.cmaps.shape} int32")
     print(f"  engine : {meta.get('engine')}  format={meta.get('traj_format')}  parallel={meta.get('parallel', '-')}")
-    has_box = bool(np.any(cache.boxes[:, :3] > 0))
-    print(f"  pbc    : {'yes' if has_box else 'no box stored'}")
+    # The report's rule, so the two cannot disagree: asking whether any number
+    # in the array was positive called a run with degenerate or missing boxes
+    # periodic throughout.
+    from .report import periodic_frames, periodic_state
+
+    state = periodic_state(meta, getattr(cache, "boxes", None))
+    counted = periodic_frames(getattr(cache, "boxes", None))
+    pbc = {
+        "all": "yes (box stored per frame)",
+        "some": (f"in {counted[0]} of {counted[1]} frames" if counted else "in some frames"),
+        "fallback": f"yes, from the fallback box {tuple(meta.get('fallback_box') or ())}",
+        "none": "no usable box stored",
+        "unknown": "no box stored",
+    }[state]
+    print(f"  pbc    : {pbc}")
     if meta.get("selection"):
         print(f"  select : {meta['selection']} ({meta.get('selection_n_atoms')} atoms)")
     if meta.get("species"):

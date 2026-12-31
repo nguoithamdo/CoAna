@@ -253,8 +253,14 @@ def figure_contact_hotspots(
     """Monomer pairs whose contact is most enriched in on-pathway lineages.
 
     The bar is log2 of the ratio of the pair's contact frequency inside
-    on-pathway lineages to its frequency inside off-pathway ones, so 1 means
-    twice as frequent. Returns ``(fig, ax, table)``.
+    on-pathway lineages to its frequency inside off-pathway ones. One bar is
+    twice the frequency only while both are well away from zero: the ratio
+    carries a pseudocount of 0.001, so a pair absent from one class saturates
+    near +-10 instead of running to infinity.
+
+    A run with lineages of only one of the two classes has nothing to compare,
+    and the figure then ranks the pairs by their frequency in the class that
+    exists and says so on its axis. Returns ``(fig, ax, table)``.
     """
     cal = resolve_plot_calibration(calibration)
     top = rank_contact_hotspots(cache, result, inter_thresh=inter_thresh, top_n=top_n)
@@ -266,7 +272,15 @@ def figure_contact_hotspots(
         ax.text(0.5, 0.5, "No contact hotspots available", ha="center", va="center", transform=ax.transAxes, fontsize=7)
         return fig, ax, top
     labels = [f"{int(r.seg_i)}-{int(r.seg_j)}" for _, r in top.iterrows()][::-1]
-    values = top["log2_enrichment_on_vs_off"].to_numpy(dtype=float)[::-1]
+    comparable = bool(top.attrs.get("comparable", True))
+    if comparable:
+        values = top["log2_enrichment_on_vs_off"].to_numpy(dtype=float)[::-1]
+    else:
+        # Only one fate class exists, so there is no enrichment to draw; the
+        # frequency of the class that does exist is drawn instead.
+        classes = top.attrs.get("fate_classes") or []
+        column = "on_frequency" if "on-pathway" in classes else "off_frequency"
+        values = top[column].to_numpy(dtype=float)[::-1]
     colors = [PALETTE["bluish_green"] if v >= 0 else PALETTE["vermillion"] for v in values]
     ax.barh(np.arange(len(labels)), values, color=colors, height=0.75)
     # Beyond ~45 rows the 6 pt labels touch; show every k-th instead of a black band.
@@ -274,7 +288,11 @@ def figure_contact_hotspots(
     ax.set_yticks(np.arange(0, len(labels), every))
     ax.set_yticklabels(labels[::every], fontsize=6)
     ax.axvline(0.0, color=PALETTE["dark_grey"], linewidth=0.6)
-    ax.set_xlabel("On/off-pathway enrichment ($\\log_2$)")
+    if comparable:
+        ax.set_xlabel("On/off-pathway enrichment ($\\log_2$)")
+    else:
+        only = "on-pathway" if "on-pathway" in (top.attrs.get("fate_classes") or []) else "off-pathway"
+        ax.set_xlabel(f"Contact frequency in {only} lineages\n(no {('off' if only == 'on-pathway' else 'on')}-pathway lineage to compare)")
     ax.set_ylabel("Monomer pair")
     ax.set_ylim(-0.6, len(labels) - 0.4)
     return fig, ax, top

@@ -73,22 +73,41 @@ def contact_enrichment_on_vs_off(freq_df: pd.DataFrame, *, pseudocount: float = 
     if freq_df.empty:
         return pd.DataFrame()
     pivot = freq_df.pivot_table(index=["seg_i", "seg_j"], columns="fate", values="frequency", fill_value=0.0).reset_index()
+    # One of the two populations may be missing entirely, and then there is
+    # nothing to compare against: the pseudocount turned "no off-pathway
+    # lineage exists" into a thousandfold enrichment, a number a reader would
+    # quote. Such a ratio is not estimable and is reported as such.
+    classes = set(freq_df["fate"].unique()) if "fate" in freq_df else set()
+    comparable = {"on-pathway", "off-pathway"} <= classes
     if "on-pathway" not in pivot:
         pivot["on-pathway"] = 0.0
     if "off-pathway" not in pivot:
         pivot["off-pathway"] = 0.0
     pivot["on_frequency"] = pivot["on-pathway"]
     pivot["off_frequency"] = pivot["off-pathway"]
-    pivot["enrichment_on_vs_off"] = (pivot["on_frequency"] + pseudocount) / (pivot["off_frequency"] + pseudocount)
-    pivot["log2_enrichment_on_vs_off"] = np.log2(pivot["enrichment_on_vs_off"])
-    return pivot.sort_values("log2_enrichment_on_vs_off", ascending=False)
+    if comparable:
+        pivot["enrichment_on_vs_off"] = (pivot["on_frequency"] + pseudocount) / (pivot["off_frequency"] + pseudocount)
+        pivot["log2_enrichment_on_vs_off"] = np.log2(pivot["enrichment_on_vs_off"])
+        pivot = pivot.sort_values("log2_enrichment_on_vs_off", ascending=False)
+    else:
+        pivot["enrichment_on_vs_off"] = float("nan")
+        pivot["log2_enrichment_on_vs_off"] = float("nan")
+        # Without an enrichment to rank by, the most frequent contacts of the
+        # class that does exist come first.
+        present = "on_frequency" if "on-pathway" in classes else "off_frequency"
+        pivot = pivot.sort_values(present, ascending=False)
+    pivot.attrs["comparable"] = bool(comparable)
+    pivot.attrs["fate_classes"] = sorted(classes)
+    return pivot
 
 
 def rank_contact_hotspots(cache: ContactCache, result: LineageTrackingResult, *, inter_thresh: int, top_n: int = 20) -> pd.DataFrame:
     """Return top segment-pair contacts enriched in on-pathway lineages."""
     freq = contact_frequency_by_fate(cache, result, inter_thresh=inter_thresh)
     enrich = contact_enrichment_on_vs_off(freq)
-    return enrich.head(int(top_n))
+    out = enrich.head(int(top_n))
+    out.attrs.update(enrich.attrs)
+    return out
 
 
 # --------------------------------------------------------------------------

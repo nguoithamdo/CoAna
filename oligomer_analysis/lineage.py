@@ -371,7 +371,10 @@ def _classify_lineage(
     a fate criterion, because a lineage occupying 5% of a long run can be fully
     productive.
     """
-    on_thr = float(config.on_path_contribution_threshold or config.min_contribution)
+    # `or` reads 0.0 as "not set" and quietly replaces it with the other
+    # threshold, so asking for everything to count made the rule stricter.
+    on_thr = float(config.min_contribution if config.on_path_contribution_threshold is None
+                   else config.on_path_contribution_threshold)
     off_thr = float(config.off_path_contribution_threshold)
 
     if target_reached:
@@ -727,6 +730,7 @@ def build_lineages_from_cache(
         target_config=target_config,
         species_map=species_map,
         inter_thresh=int(inter_thresh),
+        cluster_min_size=int(cluster_min_size),
     )
     if species_map is not None:
         attach_species_compositions(result, species_map)
@@ -899,6 +903,7 @@ def filter_lineages(
         target_config=result.target_config,
         species_map=result.species_map,
         inter_thresh=result.inter_thresh,
+        cluster_min_size=result.cluster_min_size,
         warnings=list(result.warnings),
     )
 

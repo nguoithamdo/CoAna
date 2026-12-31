@@ -26,7 +26,7 @@ be expanded back into the exact runs behind it.
 from __future__ import annotations
 
 import os
-from typing import Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -343,11 +343,20 @@ def compare_caches(
     # species metadata writes ``bound_fraction_A``, which the previous rule,
     # keyed on the campaign holding more than one name, let through.
     reserved: List[str] = []
-    if descriptor_fn is not None:
+    # column -> (the run that wrote it, what it means there). Two runs whose
+    # species are named differently can write the same column with different
+    # meanings: with species A,B in one run and A_sd,B in another, K_A_sd is the
+    # standard deviation of A's partition coefficient in the first row and the
+    # partition coefficient of species A_sd in the second. The table cannot hold
+    # both, and averaging or comparing down that column is meaningless, so the
+    # campaign stops instead of writing it.
+    written_by: Dict[str, Tuple[str, str]] = {}
+    clashes: List[str] = []
+    if True:
         from .cache_io import read_cache_meta
         from .species import parse_species_spec
 
-        for cache in caches:
+        for cache, campaign_label in zip(caches, labels):
             try:
                 names: List[str] = []
                 if kwargs.get("species_spec") is not None:
@@ -363,11 +372,33 @@ def compare_caches(
                     continue
                 written = ([f"bound_fraction_{n}" for n in names] if len(names) == 1
                            else species_columns(names, "compare"))
+                run_name = str(campaign_label) if campaign_label is not None else str(cache)
                 for column in written:
-                    if column not in reserved:
+                    if descriptor_fn is not None and column not in reserved:
                         reserved.append(column)
+                    # What the column means here: the species it belongs to and
+                    # the quantity, taken from the longest name it ends with.
+                    owner = max((n for n in names if column.endswith(n)
+                                 or f"_{n}_" in f"_{column}_"), key=len, default="")
+                    quantity = column[: len(column) - len(owner)].rstrip("_") if owner else column
+                    meaning = (owner, quantity)
+                    earlier = written_by.get(column)
+                    if earlier is None:
+                        written_by[column] = (run_name, meaning)
+                    elif earlier[1] != meaning:
+                        clashes.append(
+                            f"{column!r} is {meaning[1]} of species {meaning[0]!r} in run "
+                            f"{run_name!r} but {earlier[1][1]} of species {earlier[1][0]!r} "
+                            f"in run {earlier[0]!r}")
             except Exception:  # noqa: BLE001 - an unreadable cache is reported per row below
                 continue
+    if clashes:
+        raise ValueError(
+            "the runs of this campaign would write the same column with different "
+            "meanings, so the table cannot be compared or pooled:\n  "
+            + "\n  ".join(sorted(clashes))
+            + "\nRename the species of one run, or summarise the runs separately."
+        )
     for cache, label in zip(caches, labels):
         name = label
         if name is None and isinstance(cache, (str, os.PathLike)):
@@ -453,6 +484,20 @@ def group_summary(
     else:
         extra = [c for c in declared if c in df.columns and c not in ignore_set]
         descriptor_cols = list(dict.fromkeys(heuristic + extra))
+
+    # The grouped table writes these itself. A descriptor or grouping column of
+    # the same name was overwritten by the statistic, and two conditions then
+    # became indistinguishable in the output -- the pooling this function exists
+    # to prevent, by a different route.
+    produced = {"n_runs", "mixed_columns", "runs"}
+    produced |= {f"{m}{suffix}" for m in metrics for suffix in ("_mean", "_sd", "_sem", "_n")}
+    taken = sorted(produced.intersection(set(by) | set(descriptor_cols)))
+    if taken:
+        raise ValueError(
+            "group_summary writes these columns itself, so grouping by them, or "
+            f"carrying them as descriptors, would lose them: {taken}. Rename the "
+            "descriptor, or drop it with ignore=."
+        )
 
     rows: List[Dict[str, object]] = []
     for keys, group in df.groupby(by, dropna=False):

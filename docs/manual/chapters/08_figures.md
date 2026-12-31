@@ -2,7 +2,7 @@
 
 CoAna draws {{value: gallery_count}} kinds of figure. All of them follow one house style: journal column widths (3.25, 5.0 or 7.0 inches), 7–8 pt sans-serif text, a colour-blind-safe palette, no decorative titles or grids, units on every axis, and fonts embedded in vector output so a journal can edit the text. Every figure in this chapter was drawn by the build and checked automatically for text that overlaps, falls outside the page or uses the wrong size.
 
-Two conventions run through all of them. **Fate colours** — green for on-pathway, orange-red for off-pathway, grey for uncertain — mean the same thing in every figure, in the HTML report and in the interactive page. **Event colours** are deliberately different from all three, because the lineage graph draws fates and events together.
+Two conventions run through all of them. **Fate colours** — green for on-pathway, orange-red for off-pathway, grey for uncertain — mean the same thing in every static figure, in the HTML report and in the Plotly network. **Event colours** are deliberately different from all three, because the lineage graph draws fates and events together. The standalone timeline page (`coana timeline`) is the exception: on a dark background it draws off-pathway in violet and uncertain in amber, because orange-red beside its split colour failed the contrast check. That page carries its own key, and it is the one to read there.
 
 ## Setting the style
 
@@ -37,7 +37,7 @@ Start here. Six panels — how many oligomers, the largest and the mean size, th
 
 {{figure: lineage_graph_time}}
 
-The time layout puts every segment at its mean size against time, with connectors coloured by the event that linked them. It is the figure to use when the question is *when* something happened. Only a few segments are labelled, chosen by the same quantity that sets the line widths -- by default the segment's lifetime, so a long-lived dimer is named before a short-lived trimer. `node_size_by="max_size"` labels the largest instead. Labelling all of them makes the figure unreadable as soon as a run has more than a few dozen.
+The time layout puts every segment at its mean size against time, with connectors coloured by the event that linked them. It is the figure to use when the question is *when* something happened. Only a few segments are labelled, chosen by the same quantity that sets the line widths — by default the segment's lifetime, so a long-lived dimer is named before a short-lived trimer. `node_size_by="max_size"` labels the largest instead. Labelling all of them makes the figure unreadable as soon as a run has more than a few dozen.
 
 {{figure: lineage_graph_spring}}
 
@@ -55,7 +55,7 @@ Each row is a probability distribution over what happened next, taken over every
 
 {{figure: size_network}}
 
-Node area comes from how often each size occurred, so the common sizes are the large circles; this needs the transition counts, and the figure says so when it is given probabilities instead. The arc form makes the direction of the flux visible, which the matrix does not.
+Node area comes from the traffic through each size — the transitions into it plus the transitions out of it — not from how many oligomers of that size were seen: two dimers merging into a tetramer give the dimer node two steps out and the tetramer node two steps in, and both are drawn the same size although the dimer occurred twice as often. Read the area as how busy a size is, and the size distribution from the whole-system figure. This needs the transition counts, and the figure says so when it is given probabilities instead. The arc form makes the direction of the flux visible, which the matrix does not.
 
 ## One oligomer in detail
 
@@ -89,7 +89,7 @@ The dense-phase fraction over time, and beside it, for each fate class, how much
 
 {{figure: hotspots}}
 
-Which pairs of chains are in contact more often inside on-pathway lineages than inside off-pathway ones, as a base-2 logarithm of the ratio: +1 means twice as often. For residue-level hotspots between two species, use `coana hotspots` on a cache built with `--hotspot-blocks`.
+How much more often each pair of chains is in contact inside on-pathway lineages than inside off-pathway ones, as a base-2 logarithm of the ratio. Bars run both ways: the pairs at the top of this figure are the on-pathway ones, and those at the bottom belong to the off-pathway dimer this example was built with. Near the middle, +1 means twice as often; a pair absent from one class is not twice anything, and the ratio's pseudocount of 0.001 parks it near the end of the axis instead of at infinity. A run whose lineages are all of one class has nothing to compare, and the figure then ranks the pairs by frequency and says so on its axis. For residue-level hotspots between two species, use `coana hotspots` on a cache built with `--hotspot-blocks`.
 
 {{include: real_run_figures}}
 

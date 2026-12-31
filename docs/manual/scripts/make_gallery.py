@@ -39,14 +39,17 @@ CAPTIONS = {
                    "correlation. The features cover each segment's whole life, so this is an "
                    "association and not a test of early prediction."),
     "llps": "The dense-phase fraction, and where each fate class spent its time.",
-    "hotspots": "Pairs of chains in contact more often inside on-pathway lineages than off-pathway ones.",
+    "hotspots": ("The ten most strongly associated pairs of chains: a bar to the right means the pair was in contact more often inside on-pathway lineages, to the left more often inside off-pathway ones."),
     "small_world": "Contact-network snapshots over one oligomer's lifetime.",
     # The three real-run captions are completed from the cache actually given,
     # because the chain count, the length and the number of lineages were
     # written out by hand and would describe someone else's run.
     "alpha_whole_system": "The whole-system view of a real coarse-grained run{detail}.",
     "alpha_lineage_fate": "Fates in that run{fates}.",
-    "alpha_dashboard": "The nine-panel record for its largest oligomer.",
+    # Which oligomer this is: the largest of those the legacy tracker keeps,
+    # which is not necessarily the largest in the run -- a bigger one that
+    # appears only in the last frames is filtered out before the choice.
+    "alpha_dashboard": "The nine-panel record for the largest oligomer that lasts at least five analysed frames.",
 }
 
 

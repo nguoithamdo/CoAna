@@ -37,11 +37,13 @@ for path in sorted(Path("runs").glob("*.npz")):
     cache = oa.load_cache(str(path))
     result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
     summary = oa.lineage_summary_dataframe(result)
+    # A control in which nothing aggregated is a legitimate run, and its summary
+    # has no rows and therefore no columns: ask for them only when there are.
     rows.append({
         "run": path.stem,
         "lineages": len(result.lineages),
-        "on_pathway": int((summary["classification"] == "on-pathway").sum()),
-        "max_size": int(summary["max_size"].max()),
+        "on_pathway": int((summary["classification"] == "on-pathway").sum()) if len(summary) else 0,
+        "max_size": int(summary["max_size"].max()) if len(summary) else 0,
     })
 ```
 
@@ -51,7 +53,7 @@ Nothing in that loop reads a trajectory, so a sweep over fifty runs takes second
 
 {{run: api_figure}}
 
-Every plotting function returns its figure, so it can be combined with your own axes, annotated, or saved in several formats at once. `save_figure` writes each format at 600 dpi with the fonts embedded.
+Most plotting functions return `(fig, ax)`, or a tuple beginning with the figure, so the figure can be combined with your own axes, annotated, or saved in several formats at once. A few return the thing they computed instead — `plot_size_transition_matrix` returns the matrix it drew, and `draw_transition_graph_from_prob` the graph — and those draw into the axes you pass them, so take the figure from your own `plt.subplots()` rather than from the return value. `save_figure` writes each format at 600 dpi with the fonts embedded.
 
 To draw on an axis you created yourself, use the style context manager, which leaves the user's own matplotlib settings untouched:
 

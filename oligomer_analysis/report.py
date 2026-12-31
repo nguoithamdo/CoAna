@@ -184,7 +184,10 @@ def _boxed_frames(boxes) -> Optional[Tuple[int, int]]:
     if boxes is None:
         return None
     box_array = np.asarray(boxes, dtype=float)
-    if box_array.ndim != 2 or box_array.shape[0] == 0 or box_array.shape[1] < 3:
+    # Six components, as precompute.valid_box requires of the box Stage A uses
+    # and as _valid_fallback requires of a supplied one. Accepting three here
+    # while refusing three there answered the same question two ways.
+    if box_array.ndim != 2 or box_array.shape[0] == 0 or box_array.shape[1] < 6:
         return None
     good = int(np.count_nonzero(np.all(box_array[:, :3] > 0.0, axis=1)))
     return good, int(box_array.shape[0])
@@ -202,6 +205,22 @@ def _valid_fallback(meta: dict) -> bool:
     # precompute.valid_box asks for six numbers, so three of them is not a box
     # Stage A would have used.
     return len(values) == 6 and all(v > 0.0 for v in values[:3])
+
+
+def periodic_frames(meta_boxes) -> Optional[Tuple[int, int]]:
+    """How many of the stored boxes are usable, and how many there are.
+
+    Public so that `coana info` counts them the way the report does.
+    """
+    return _boxed_frames(meta_boxes)
+
+
+def periodic_state(meta: dict, boxes=None) -> str:
+    """``all``, ``some``, ``fallback``, ``none`` or ``unknown``.
+
+    Public so that `coana info` answers the question the way the report does.
+    """
+    return _periodic_summary(meta, boxes)
 
 
 def _periodic_summary(meta: dict, boxes=None) -> str:
@@ -1012,8 +1031,11 @@ def generate_html_report(
         oligomer_summary_by_frame_dataframe(df_olig) if len(df_olig) else pd.DataFrame()
     )
 
-    sizes_all = [len(c) for clusters in frames_clusters_full for c in clusters]
-    max_size_seen = max(sizes_all) if sizes_all else 1
+    # Every component, singletons included, made a run of free monomers report
+    # a largest oligomer of 1 while the rest of the report, which counts an
+    # oligomer from two monomers upwards, found none.
+    sizes_all = [len(c) for clusters in frames_clusters_full for c in clusters if len(c) >= 2]
+    max_size_seen = max(sizes_all) if sizes_all else 0
     _rep_bound, _rep_free = _free_bound_counts(cache, inter_thresh)
     final_bound_frac = (
         float(_rep_bound[-1]) / max(1.0, float(_rep_bound[-1] + _rep_free[-1]))

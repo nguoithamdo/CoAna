@@ -214,7 +214,10 @@ def build_temporal_network_dataframe(
             "y0": p["y"],
             "x1": c["x"],
             "y1": c["y"],
-            "xm": 0.5 * (p["x"] + c["x"]),
+            # The marker sits at the frame the event was recorded in.
+            # Halfway between the two segments' midpoints put one event at a
+            # different time in each of the links it made.
+            "xm": float(ev.frame_number),
             "ym": 0.5 * (p["y"] + c["y"]),
             "description": getattr(ev, "description", ""),
             "parents": str(ev.parent_segment_ids),

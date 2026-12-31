@@ -612,10 +612,24 @@ def _branch_residence_events(
             survives = bool(b >= track_end - int(end_tolerance)
                             or b >= last_frame - int(end_tolerance))
             t_after, k_after = tracks.follow(b, k_exit, int(after_window))
-            growth_after = (
-                float(tracks.host(t_after, k_after) - host_exit)
-                if t_after is not None else float("nan")
-            )
+            # The follow-up stops at the last cluster the assembly reached. If
+            # it stopped because the assembly dissolved while frames remained,
+            # comparing the host count there counted the assembly as holding
+            # the chains it had just lost, and a visit whose assembly fell apart
+            # inside the window was called catalytic. A dissolved assembly holds
+            # no host chains. Running out of trajectory is a different thing and
+            # still leaves the comparison missing.
+            window_end = min(int(b) + int(after_window), int(last_frame))
+            stopped_at = int(t_after) if t_after is not None else int(b)
+            stopped_k = k_after if t_after is not None else k_exit
+            dissolved = (stopped_at < window_end
+                         and tracks.succ[stopped_at][stopped_k] is None)
+            if dissolved:
+                growth_after = float(-host_exit)
+            elif t_after is not None:
+                growth_after = float(tracks.host(t_after, k_after) - host_exit)
+            else:
+                growth_after = float("nan")
             growth_during = host_max - host_entry
             label, reason = _classify_residence(
                 committed=committed,

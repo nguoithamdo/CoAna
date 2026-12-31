@@ -155,7 +155,12 @@ def plot_whole_system_background(
         size_scale=size_scale,
     )
     thresh = inter_thresh if inter_thresh is not None else (result.inter_thresh or 1)
-    df_system = build_system_summary_dataframe(cache, result.frames_clusters, cluster_min_size=2,
+    # The clusters handed over were already filtered by the tracker, so
+    # counting them as "two or more" claimed a population they do not hold: a
+    # run tracked from trimers upwards showed no oligomers while every chain
+    # was bound.
+    kept = int(result.cluster_min_size or 2)
+    df_system = build_system_summary_dataframe(cache, result.frames_clusters, cluster_min_size=kept,
                                                inter_thresh=thresh)
     inter_col = 'ninter_contacts' if 'ninter_contacts' in df_system.columns else 'inter_contacts'
     total_col = 'ntotal_contacts' if 'ntotal_contacts' in df_system.columns else 'total_contacts'
@@ -170,7 +175,7 @@ def plot_whole_system_background(
 
     ax = axes[0, 0]
     ax.plot(x, df_system['n_clusters'], color=PALETTE['blue'], **step)
-    ax.set_ylabel('Oligomers (≥ 2 monomers)')
+    ax.set_ylabel(f'Oligomers (≥ {kept} monomers)')
     ax.set_ylim(bottom=0)
     integer_axis(ax, 'y')
 
@@ -325,7 +330,19 @@ def plot_lineage_graph(
         # A segment whose score is missing is still drawn, at the default width.
         widths = np.where(np.isfinite(widths), widths, 1.0)
         for k, seg in enumerate(result.segments):
-            ypos[seg.segment_id] = seg.mean_size + jitter[k]
+            # The jitter must not push a segment out of a calibrated axis:
+            # with max_oligomer_size set to the largest size observed, the only
+            # oligomer of a run was drawn above the top of the figure.
+            placed = seg.mean_size + jitter[k]
+            if cal.size_ylim is not None:
+                low, high = float(cal.size_ylim[0]), float(cal.size_ylim[1])
+            elif cal.max_oligomer_size is not None:
+                low, high = 0.0, float(cal.max_oligomer_size)
+            else:
+                low = high = None
+            if low is not None:
+                placed = min(max(placed, low), high)
+            ypos[seg.segment_id] = placed
         seg_by_id = {seg.segment_id: seg for seg in result.segments}
         for parent, child, ev in ancestry_edges(result):
             ps, cs = seg_by_id.get(parent), seg_by_id.get(child)

@@ -40,7 +40,7 @@ Two things change with a stride. Events that happen and reverse inside a skipped
 
 `--stride 5` here means "analyse every fifth frame of this same cache and compare", which is why no second file is given; the matching tolerance grows with the stride, because a root born at frame 4 appears at frame 5 in the coarser analysis.
 
-All six roots survive the thinning with their fates intact (`reference_on_absent 0`). That is a property of this system rather than a general licence: its oligomers live for six frames and longer, so a stride of five still sees each of them. In a run where dimers come and go within two or three frames the same comparison typically loses most of the roots, and the way to find out is to run it rather than to assume either answer.
+All six roots survive the thinning with their fates intact (`reference_on_absent 0`). That is a property of this system rather than a general licence: its roots are followed over the whole run, and the segments that carry them to the target last long enough to be seen at every fifth frame. The individual segments are shorter than that — several last four frames — so the roots survive the stride while the segment boundaries inside them move. In a run where dimers come and go within two or three frames the same comparison typically loses most of the roots, and the way to find out is to run it rather than to assume either answer.
 
 ## Changing the target
 
@@ -48,7 +48,7 @@ The fate of a lineage is defined against the target state, so moving the target 
 
 {{run: lineage_target}}
 
-Here the answer does not move: the assembly that reaches six chains is the same one that reaches ten, and it holds that size to the end of the run, so the same five roots are on-pathway under both targets. In a run where the largest assembly only touches the target in its final frames, the same comparison usually turns most lineages *uncertain* — which is the correct answer for such a run rather than a failure of the analysis.
+Here the answer does not move: the oligomer that reaches six chains and the one that reaches ten belong to the same lineage — they are two segments of it, with the size falling to four between them — and the ten-chain segment holds that size to the end of the run, so the same five roots are on-pathway under both targets. In a run where the largest assembly only touches the target in its final frames, the same comparison usually turns most lineages *uncertain* — which is the correct answer for such a run rather than a failure of the analysis.
 
 ## What to report
 

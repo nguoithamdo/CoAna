@@ -241,17 +241,30 @@ class SpeciesMap:
 
     def __post_init__(self) -> None:
         self.names = tuple(str(n) for n in self.names)
-        self.seg_species = np.asarray(self.seg_species, dtype=np.int16)
-        if self.seg_species.ndim != 1:
+        # The range is checked before the type narrows. Converting first wrapped
+        # an out-of-range index round into a valid one, so a restored map could
+        # reassign chains to another species in silence, and nothing checked the
+        # low end at all.
+        given = np.asarray(self.seg_species)
+        if given.ndim != 1:
             raise ValueError("seg_species must be one-dimensional.")
         if len(self.names) == 0:
             raise ValueError("at least one species name is required.")
-        hi = int(self.seg_species.max(initial=-1))
-        if hi >= len(self.names):
-            raise ValueError(
-                f"seg_species references species {hi} but only "
-                f"{len(self.names)} names were given."
-            )
+        if given.size:
+            if not np.issubdtype(given.dtype, np.integer):
+                whole = np.equal(np.mod(given.astype(np.float64), 1.0), 0.0)
+                if not bool(np.all(whole)):
+                    raise ValueError("seg_species must hold whole numbers.")
+            lo = int(np.min(given))
+            hi = int(np.max(given))
+            if lo < 0:
+                raise ValueError(f"seg_species holds a negative species index ({lo}).")
+            if hi >= len(self.names):
+                raise ValueError(
+                    f"seg_species references species {hi} but only "
+                    f"{len(self.names)} names were given."
+                )
+        self.seg_species = given.astype(np.int16)
         # Every map passes the name check, however it was built. Checking the
         # spec alone let a cache written before this version, or a map built in
         # Python, go on overwriting the columns it collides with.

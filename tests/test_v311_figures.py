@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import inspect
 import sys
+import tempfile
 import warnings
 from pathlib import Path
 
@@ -1514,8 +1515,10 @@ def test_the_whole_system_figure_counts_at_the_threshold_it_was_built_with():
 
 def test_an_irregular_record_is_not_given_an_invented_interval():
     """The staircase closes at the next analysed frame, or not at all."""
-    assert monitor._closing_step(np.array([0, 5, 10]), np.array([0, 5])) == (5, True)
-    assert monitor._closing_step(np.array([0, 1, 100, 101]), np.array([0, 1, 100])) == (1, True)
+    # A record that began after the first analysed frame and ended before the
+    # last: its whole life was watched.
+    assert monitor._closing_step(np.array([0, 5, 10]), np.array([5])) == (5, True)
+    assert monitor._closing_step(np.array([0, 1, 100, 101]), np.array([1, 100])) == (1, True)
     assert monitor._closing_step(np.array([0, 1, 100]), np.array([0, 1, 100])) == (0, False), \
         "a record that ends with the trajectory was closed with the last gap"
 
@@ -1558,19 +1561,44 @@ def test_two_reports_with_different_fates_record_different_settings(tmp_path):
     import oligomer_analysis as oa
     from synthetic import cache_from_cmaps
 
-    cache = cache_from_cmaps([np.array([[0, 5], [5, 0]], dtype=np.int32)] * 3)
+    # A fixture whose fates really do change with this threshold: a dimer, a
+    # frame in which it is gone, then a tetramer holding one of its two chains,
+    # so the earlier lineage contributes half. The old fixture was a permanent
+    # dimer, whose single lineage was off-pathway either way, and the test
+    # proved only that two numbers printed differently.
+    def _cmap(groups, n=5):
+        m = np.zeros((n, n), dtype=np.int32)
+        for group in groups:
+            group = sorted(group)
+            for i, a in enumerate(group):
+                for b in group[i + 1:]:
+                    m[a, b] = m[b, a] = 5
+        return m
+
+    cache = cache_from_cmaps([_cmap([{0, 1}]), _cmap([]), _cmap([{0, 2, 3, 4}]), _cmap([{0, 2, 3, 4}])])
+    fates = []
     blocks = []
     for off in (0.30, 0.55):
         out = tmp_path / f"r{off}.html"
-        oa.generate_html_report(cache, out, verbose=False,
-                                target_config=oa.TargetStateConfig(min_size=4, min_duration=2,
-                                                                   off_path_contribution_threshold=off))
+        config = oa.TargetStateConfig(min_size=4, min_duration=2, min_contribution=0.7,
+                                      off_path_contribution_threshold=off)
+        result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2,
+                                              target_config=config)
+        fates.append(sorted(oa.lineage_summary_dataframe(result)["classification"]))
+        oa.generate_html_report(cache, out, verbose=False, target_config=config)
         # The settings block is HTML-escaped in the page.
         found = re.search(r"off_path_contribution_threshold&quot;: ([0-9.]+)",
                           out.read_text(encoding="utf-8"))
         assert found, "the off-pathway threshold is not recorded at all"
         blocks.append(found.group(1))
     assert blocks[0] != blocks[1], "the threshold that decided the fates is not recorded"
+    assert fates[0] != fates[1], \
+        f"the fixture's fates do not change with the threshold: {fates}"
+    # And the command the report prints must not claim to reproduce a page it
+    # cannot: it names the setting no option can set.
+    page = (tmp_path / "r0.55.html").read_text(encoding="utf-8")
+    assert "off_path_contribution_threshold=0.55" in page, \
+        "the regeneration command restores the default threshold in silence"
 
 
 def test_the_regeneration_command_parses_back_to_the_settings_used():
@@ -1760,7 +1788,11 @@ def test_a_campaign_reads_only_metadata_to_find_its_species(tmp_path, monkeypatc
     cache_io.save_contact_cache(cache, path, save_csv_stats=False)
     loads = []
     real = cache_io.load_cache
-    monkeypatch.setattr(compare, "load_cache", lambda p: (loads.append(str(p)), real(p))[1])
+    # Both doors, because the campaign can reach the loader either way and
+    # watching only its own name left a second read through cache_io unseen.
+    spy = lambda p: (loads.append(str(p)), real(p))[1]  # noqa: E731
+    monkeypatch.setattr(cache_io, "load_cache", spy)
+    monkeypatch.setattr(compare, "load_cache", spy)
     compare.compare_caches([path, path], labels=["a", "b"],
                            descriptor_fn=lambda n: {"salt": 150}, include_lineage=False)
     assert len(loads) == 2, f"each run was read {len(loads) / 2:g} times"
@@ -1954,6 +1986,18 @@ def test_the_report_says_one_thing_about_periodic_boundaries():
     # A degenerate box is no box, as Stage A reads it.
     assert "without periodic images" in report._periodic_phrase(*cases["none"])
     assert "1 of 4 frames" in report._periodic_phrase(*cases["some"])
+    # The shape matters, and nothing below tested it: precompute.valid_box asks
+    # for six numbers, so three of them is not a box the engine could have used,
+    # and a stored array of three columns is not one either.
+    from oligomer_analysis.precompute import valid_box
+
+    assert valid_box([80.0, 80.0, 80.0]) is False
+    short = dict(meta, fallback_box=[100.0, 100.0, 100.0])
+    assert report._periodic_summary(short, np.zeros((4, 6))) == "none", \
+        "a three-number fallback was taken for a box"
+    assert report._periodic_summary(meta, np.tile(good[:3], (4, 1))) == "unknown", \
+        "a three-column box array was read as a box per frame"
+    assert report._valid_fallback(short) is False
 
 
 def test_the_interactive_network_draws_only_recorded_links():
@@ -1991,8 +2035,8 @@ def test_a_gap_nobody_analysed_is_not_a_lifetime():
     """An oligomer seen at frames 0 and 1 did not live to frame 100."""
     from oligomer_analysis.monitor import _closing_step
 
-    assert _closing_step(np.array([0, 5, 10]), np.array([0, 5])) == (5, True)
-    assert _closing_step(np.array([0, 1, 100, 101]), np.array([0, 1, 100])) == (1, True)
+    assert _closing_step(np.array([0, 5, 10]), np.array([5])) == (5, True)
+    assert _closing_step(np.array([0, 1, 100, 101]), np.array([1, 100])) == (1, True)
     step, closed = _closing_step(np.array([0, 1, 100]), np.array([0, 1]))
     assert (step, closed) == (1, False), "the 99-frame gap was drawn as life"
     assert _closing_step(np.array([0, 1, 100]), np.array([1]))[1] is False
@@ -2026,6 +2070,10 @@ def test_a_pickle_without_slots_keeps_its_fields():
     restored.__setstate__(({"names": ["A", "B"],
                             "seg_species": np.array([0, 1], dtype=np.int16)}, None))
     assert list(restored.names) == ["A", "B"]
+    # The names alone are not the map: without this the fields could vanish.
+    assert list(restored.seg_species) == [0, 1]
+    assert list(restored.counts()) == [1, 1]
+    assert restored.nseg == 2
 
 
 # --------------------------------------------------------------------------- #
@@ -2168,19 +2216,28 @@ def test_a_bar_stops_where_the_next_analysed_frame_begins():
     cache = cache_from_cmaps([cmap([{0, 1}]), cmap([{0, 1}, {2, 3}]), cmap([{0, 1, 2, 3}])])
     cache.frames = np.array([0, 10, 11], dtype=np.int32)
     result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+    n_segments = len(result.segments)
+    assert n_segments >= 3, "the fixture lost its segments"
     _fig, ax = lineage_plots.plot_lineage_graph(result, layout="time")
-    for line in ax.lines:
+    bars = [line for line in ax.lines if abs(line.get_linewidth() - 0.5) >= 1e-9]
+    connectors = [line for line in ax.lines if abs(line.get_linewidth() - 0.5) < 1e-9]
+    # Without these the test passed against a figure with nothing drawn in it.
+    assert len(bars) >= n_segments, f"{len(bars)} bars for {n_segments} segments"
+    assert connectors, "the merge drew no connector"
+    for line in bars + connectors:
         xs = [float(v) for v in line.get_xdata()]
         assert max(xs) <= 11.0, f"drawn past the last analysed frame: {xs}"
-        if abs(line.get_linewidth() - 0.5) < 1e-9:
-            assert xs[0] <= xs[1], f"a connector runs backwards in time: {xs}"
+    for line in connectors:
+        xs = [float(v) for v in line.get_xdata()]
+        assert xs[0] <= xs[1], f"a connector runs backwards in time: {xs}"
     _plt.close("all")
     # The fate figure closes its segments the same way.
     _fig, ax = lineage_plots.plot_lineage_fate(result)
-    for line in ax.lines:
+    drawn = [line for line in ax.lines if len(line.get_xdata())]
+    assert len(drawn) >= n_segments, f"the fate figure drew {len(drawn)} of {n_segments} segments"
+    for line in drawn:
         xs = [float(v) for v in line.get_xdata()]
-        if xs:
-            assert max(xs) <= 11.0, f"the fate figure drew past the run: {xs}"
+        assert max(xs) <= 11.0, f"the fate figure drew past the run: {xs}"
     _plt.close("all")
 
 
@@ -2375,4 +2432,388 @@ def test_the_gallery_draws_each_run_with_its_own_captions(tmp_path):
     # A run with nothing long enough to follow skips its dashboard and says so.
     source = inspect.getsource(make_gallery.draw_all)
     assert "alpha_dashboard: skipped" in source and "if real_finished:" in source
+
+
+def test_an_assembly_already_there_at_the_first_frame_has_no_measured_lifetime():
+    """Left censoring: its age is unknown, however it ends."""
+    import matplotlib.pyplot as _plt
+
+    from oligomer_analysis.monitor import _closing_step
+    from synthetic import cache_from_cmaps
+
+    # Present from the first analysed frame, gone by the last: the end is
+    # observed, the beginning is not, so the span is a lower bound.
+    assert _closing_step(np.arange(5), np.arange(3)) == (1, False)
+    # The same record, seen from one frame later, is measured.
+    assert _closing_step(np.arange(5), np.arange(1, 3)) == (1, True)
+
+    class _Pathway:
+        start_idx, duration, label = 0, 3, "p"
+        sets = [frozenset({0, 1})] * 3
+
+    pair = np.zeros((4, 4), dtype=np.int32)
+    pair[0, 1] = pair[1, 0] = 5
+    empty = np.zeros((4, 4), dtype=np.int32)
+    cache = cache_from_cmaps([pair, pair, pair, empty, empty])
+    fig, ax = _plt.subplots()
+    monitor._draw_panel(fig, ax, 1, cache=cache, pathway=_Pathway(), frames=np.arange(3),
+                        sizes=np.full(3, 2), inter_thresh=1,
+                        calibration={"time_per_frame": 0.5, "time_unit": "ns"})
+    said = " ".join(t.get_text() for t in ax.texts)
+    assert "lifetime" not in said, f"a lower bound was called a lifetime: {said!r}"
+    assert "seen over" in said, said
+    _plt.close(fig)
+
+
+def test_the_dense_phase_panel_counts_what_its_label_says():
+    """The n in each tick label is segments, as the caption claims."""
+    import matplotlib.pyplot as _plt
+
+    import oligomer_analysis as oa
+    from oligomer_analysis import llps, publication_figures
+    from synthetic import cache_from_cmaps
+
+    def _cmap(groups, n=6):
+        m = np.zeros((n, n), dtype=np.int32)
+        for group in groups:
+            group = sorted(group)
+            for i, a in enumerate(group):
+                for b in group[i + 1:]:
+                    m[a, b] = m[b, a] = 5
+        return m
+
+    cache = cache_from_cmaps([_cmap([{0, 1}]), _cmap([{0, 1}, {2, 3}]), _cmap([{0, 1, 2, 3}])] * 2)
+    result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+    fig, _axes, _series, _info = publication_figures.figure_llps_coupling(cache, result)
+    # The counts come from the per-segment table, not from the figure's own
+    # return value, which is the dense-phase time series.
+    per_segment = llps.lineage_dense_phase_table(cache, result)
+    fate = {lin.lineage_id: lin.classification for lin in result.lineages}
+    expected = {"on-pathway": 0, "off-pathway": 0, "uncertain": 0}
+    for _i, row in per_segment.iterrows():
+        if np.isfinite(float(row["mean_dense_fraction_of_members"])):
+            expected[fate.get(row["lineage_id"], "uncertain")] += 1
+    counted = {}
+    for ax in fig.axes:
+        for label in ax.get_xticklabels():
+            text = label.get_text()
+            if "n =" in text:
+                head, _, tail = text.partition("(n =")
+                counted[head.strip().lower()] = int("".join(c for c in tail if c.isdigit()) or 0)
+    assert counted, "the panel lost the counts its caption promises"
+    assert len(per_segment) > len(result.lineages), \
+        "the fixture cannot tell segments from lineages"
+    for name, shown in counted.items():
+        assert shown == expected[name], \
+            f"{name}: the label says {shown} segments, the table holds {expected[name]}"
+    _plt.close(fig)
+
+
+def test_the_hotspot_figure_draws_the_values_it_ranked():
+    """Both classes appear, and the bars are the table's own numbers."""
+    import matplotlib.pyplot as _plt
+
+    import oligomer_analysis as oa
+    from oligomer_analysis import publication_figures
+    from synthetic import cache_from_cmaps
+
+    def _cmap(groups, n=6):
+        m = np.zeros((n, n), dtype=np.int32)
+        for group in groups:
+            group = sorted(group)
+            for i, a in enumerate(group):
+                for b in group[i + 1:]:
+                    m[a, b] = m[b, a] = 5
+        return m
+
+    # One growing assembly and one dimer that never joins it.
+    frames = [_cmap([{0, 1}, {4, 5}]), _cmap([{0, 1, 2}, {4, 5}]), _cmap([{0, 1, 2, 3}, {4, 5}]),
+              _cmap([{0, 1, 2, 3}, {4, 5}])]
+    cache = cache_from_cmaps(frames)
+    result = oa.build_lineages_from_cache(
+        cache, inter_thresh=1, cluster_min_size=2,
+        target_config=oa.TargetStateConfig(min_size=4, min_duration=2, min_contribution=0.5))
+    fig, ax, table = publication_figures.figure_contact_hotspots(cache, result, inter_thresh=1, top_n=10)
+    if not table.empty:
+        drawn = [float(p.get_width()) for p in ax.patches]
+        column = ("log2_enrichment_on_vs_off" if table.attrs.get("comparable", True)
+                  else ("on_frequency" if "on-pathway" in (table.attrs.get("fate_classes") or [])
+                        else "off_frequency"))
+        expected = [float(v) for v in table[column]][::-1]
+        assert len(drawn) == len(expected), f"{len(drawn)} bars for {len(expected)} rows"
+        for got, want in zip(drawn, expected):
+            assert abs(got - want) < 1e-9, f"a bar shows {got}, the table says {want}"
+        if table.attrs.get("comparable", True):
+            assert min(expected) < 0 < max(expected), \
+                "a run with both fate classes drew bars in one direction only"
+        assert "enrichment" in ax.get_xlabel().lower()
+    _plt.close(fig)
+
+
+def test_an_enrichment_needs_something_to_compare_with():
+    """One fate class only: no ratio, and the figure says which class it drew."""
+    import matplotlib.pyplot as _plt
+
+    import oligomer_analysis as oa
+    from oligomer_analysis import publication_figures
+    from synthetic import cache_from_cmaps
+
+    pair = np.zeros((4, 4), dtype=np.int32)
+    pair[0, 1] = pair[1, 0] = 5
+    cache = cache_from_cmaps([pair] * 5)
+    result = oa.build_lineages_from_cache(
+        cache, inter_thresh=1, cluster_min_size=2,
+        target_config=oa.TargetStateConfig(min_size=2, min_duration=2, min_contribution=0.5))
+    classes = set(oa.lineage_summary_dataframe(result)["classification"])
+    assert classes == {"on-pathway"}, classes
+    fig, ax, table = publication_figures.figure_contact_hotspots(cache, result, inter_thresh=1, top_n=10)
+    assert not table.empty
+    assert table.attrs.get("comparable") is False
+    assert all(not np.isfinite(v) for v in table["log2_enrichment_on_vs_off"]), \
+        "an enrichment was computed with nothing to compare against"
+    assert "no off-pathway" in ax.get_xlabel(), ax.get_xlabel()
+    _plt.close(fig)
+
+
+def test_a_column_description_is_checked_against_the_table_it_came_from():
+    """A recognised but wrong description must not satisfy the check."""
+    from oligomer_analysis import column_docs
+
+    # root_routes.csv writes no species column, so a species reading of one of
+    # its names is wrong even though it is a description.
+    assert column_docs.table_of_file("root_routes.csv") == column_docs.PLAIN
+    for name in ("root_match_stride.csv", "root_match_thresh.csv"):
+        assert column_docs.table_of_file(name) == column_docs.PLAIN, name
+    said = column_docs.describe("n_tau_at_birth", species=["tau"],
+                                table=column_docs.table_of_file("root_routes.csv"))
+    assert "species tau" not in said, said
+    # And the incidence table's survival is not "still alive".
+    survival = column_docs.describe("survival", table=column_docs.PLAIN)
+    assert "risk set" in survival and "time_to_target" in survival, survival
+
+
+def test_a_threshold_of_zero_is_a_threshold():
+    """`or` read 0.0 as unset and made the rule stricter instead of looser."""
+    import oligomer_analysis as oa
+    from synthetic import cache_from_cmaps
+
+    def _cmap(groups, n=5):
+        m = np.zeros((n, n), dtype=np.int32)
+        for group in groups:
+            group = sorted(group)
+            for i, a in enumerate(group):
+                for b in group[i + 1:]:
+                    m[a, b] = m[b, a] = 5
+        return m
+
+    cache = cache_from_cmaps([_cmap([{0, 1}]), _cmap([]), _cmap([{0, 2, 3, 4}]), _cmap([{0, 2, 3, 4}])])
+    fates = {}
+    for on in (0.0, 0.3):
+        result = oa.build_lineages_from_cache(
+            cache, inter_thresh=1, cluster_min_size=2,
+            target_config=oa.TargetStateConfig(min_size=4, min_duration=2, min_contribution=0.7,
+                                               on_path_contribution_threshold=on))
+        summary = oa.lineage_summary_dataframe(result)
+        fates[on] = dict(zip(summary["contribution_score"].round(2), summary["classification"]))
+    # Everything counts at zero, so nothing it classified at 0.3 may be stricter.
+    assert fates[0.0][0.5] == "on-pathway", \
+        f"a threshold of 0.0 was replaced by min_contribution: {fates[0.0]}"
+
+
+def test_a_calibrated_axis_keeps_the_oligomers_inside_it():
+    """The jitter must not push a segment out of the figure."""
+    import matplotlib.pyplot as _plt
+
+    import oligomer_analysis as oa
+    from oligomer_analysis import lineage_plots
+    from oligomer_analysis.plotting_common import PlotCalibration
+    from synthetic import cache_from_cmaps
+
+    pair = np.zeros((4, 4), dtype=np.int32)
+    pair[0, 1] = pair[1, 0] = 5
+    cache = cache_from_cmaps([pair] * 3)
+    result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+    for limit in (2, 4):
+        fig, ax = lineage_plots.plot_lineage_graph(
+            result, layout="time", calibration=PlotCalibration(max_oligomer_size=limit))
+        low, high = ax.get_ylim()
+        drawn = [float(v) for line in ax.lines for v in line.get_ydata()]
+        assert drawn, "nothing was drawn"
+        assert min(drawn) >= low - 1e-9 and max(drawn) <= high + 1e-9, \
+            f"max_oligomer_size={limit}: drew at {max(drawn)} outside ({low}, {high})"
+        _plt.close(fig)
+
+
+def test_an_event_marker_sits_at_the_frame_it_happened_in():
+    """One event, one time, however many links it made."""
+    import oligomer_analysis as oa
+    from oligomer_analysis import interactive
+    from synthetic import cache_from_cmaps
+
+    def _cmap(groups, n=6):
+        m = np.zeros((n, n), dtype=np.int32)
+        for group in groups:
+            group = sorted(group)
+            for i, a in enumerate(group):
+                for b in group[i + 1:]:
+                    m[a, b] = m[b, a] = 5
+        return m
+
+    # Two dimers of different ages merge, so the two links of one event would
+    # otherwise land at two different midpoints.
+    frames = ([_cmap([{0, 1}])] * 6 + [_cmap([{0, 1}, {2, 3}])] * 2
+              + [_cmap([{0, 1, 2, 3}])] * 3)
+    cache = cache_from_cmaps(frames)
+    result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+    _segments, events, *_rest = interactive.build_temporal_network_dataframe(result)
+    assert len(events) >= 2, f"the fixture made {len(events)} links"
+    by_event = {}
+    for _i, row in events.iterrows():
+        by_event.setdefault(int(row["frame_number"]), set()).add(round(float(row["xm"]), 6))
+    assert max(len(places) for places in by_event.values()) == 1, \
+        f"one event was drawn at several times: { {k: sorted(v) for k, v in by_event.items()} }"
+    for frame, places in by_event.items():
+        assert places == {float(frame)}, f"event at frame {frame} drawn at {sorted(places)}"
+
+
+def test_the_system_panel_counts_the_oligomers_the_tracker_kept():
+    """A run tracked from trimers upwards does not claim to count dimers."""
+    import matplotlib.pyplot as _plt
+
+    import oligomer_analysis as oa
+    from oligomer_analysis import lineage_plots
+    from synthetic import cache_from_cmaps
+
+    pair = np.zeros((4, 4), dtype=np.int32)
+    pair[0, 1] = pair[1, 0] = 5
+    cache = cache_from_cmaps([pair] * 3)
+    for minimum, expected in ((2, 1), (3, 0)):
+        result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=minimum)
+        assert result.cluster_min_size == minimum, "the result does not record its own filter"
+        fig, axes, _table = lineage_plots.plot_whole_system_background(cache, result)
+        label = axes[0, 0].get_ylabel()
+        assert f"{minimum} monomers" in label, f"min {minimum} labelled {label!r}"
+        drawn = [float(v) for v in axes[0, 0].lines[0].get_ydata()]
+        assert max(drawn) == expected, f"min {minimum}: counted {max(drawn)}, expected {expected}"
+        _plt.close(fig)
+
+
+def test_the_report_header_does_not_call_a_free_chain_an_oligomer():
+    import re
+
+    import oligomer_analysis as oa
+    from synthetic import cache_from_cmaps
+
+    free = np.zeros((2, 2), dtype=np.int32)
+    cache = cache_from_cmaps([free] * 3)
+    out = Path(tempfile.mkdtemp()) / "r.html"
+    oa.generate_html_report(cache, out, verbose=False)
+    page = out.read_text(encoding="utf-8")
+    found = re.search(r'<div class="v">([^<]*)</div><div class="k">Largest oligomer</div>', page)
+    assert found, "the header tile is not where this test looks for it"
+    assert found.group(1).strip() == "0", \
+        f"a run of free monomers reports a largest oligomer of {found.group(1)!r}"
+
+
+def test_two_runs_may_not_write_one_column_with_two_meanings(tmp_path):
+    """Species A,B in one run and A_sd,B in another collide in K_A_sd."""
+    import pytest as _pytest
+
+    from oligomer_analysis import cache_io, compare
+    from synthetic import cache_from_cmaps
+
+    paths = []
+    for i, names in enumerate((("A", "B"), ("A_sd", "B"))):
+        pair = np.zeros((2, 2), dtype=np.int32)
+        pair[0, 1] = pair[1, 0] = 5
+        cache = cache_from_cmaps([pair] * 8)
+        cache.meta["species"] = [dict(name=names[0], beads=1, count=1),
+                                 dict(name=names[1], beads=1, count=1)]
+        path = tmp_path / f"c{i}.npz"
+        cache_io.save_contact_cache(cache, path, save_csv_stats=False)
+        paths.append(path)
+    with _pytest.raises(ValueError, match="different"):
+        compare.compare_caches(paths, labels=["one", "two"], include_lineage=False)
+    # Each run on its own is legitimate.
+    for path, label in zip(paths, ["one", "two"]):
+        compare.compare_caches([path], labels=[label], include_lineage=False)
+
+
+def test_grouping_keeps_the_condition_it_groups_by():
+    """A descriptor named like a group column was overwritten by the statistic."""
+    import pandas as pd
+    import pytest as _pytest
+
+    from oligomer_analysis import compare
+
+    for name in ("n_runs", "runs", "mixed_columns", "largest_cluster_late_mean"):
+        df = pd.DataFrame({"label": ["a", "b"], name: ["hot", "cold"],
+                           "n_lineages": [3, 4], "largest_cluster_late": [10.0, 11.0]})
+        df.attrs["descriptor_columns"] = [name]
+        with _pytest.raises(ValueError, match="writes these columns itself"):
+            compare.group_summary(df, by=[name], metrics=["largest_cluster_late"])
+
+
+def test_a_visit_whose_assembly_fell_apart_is_not_catalytic():
+    import oligomer_analysis as oa
+    from oligomer_analysis import mechanism
+    from oligomer_analysis.species import SpeciesMap
+    from synthetic import cache_from_cmaps
+
+    def _cmap(groups, n=3):
+        m = np.zeros((n, n), dtype=np.int32)
+        for group in groups:
+            group = sorted(group)
+            for i, a in enumerate(group):
+                for b in group[i + 1:]:
+                    m[a, b] = m[b, a] = 5
+        return m
+
+    smap = SpeciesMap(names=("H", "G"), seg_species=np.array([0, 0, 1], dtype=np.int16))
+    for host_only in (2, 3):
+        frames = [_cmap([{0, 1, 2}])] * 5 + [_cmap([{0, 1}])] * host_only + [_cmap([])] * 6
+        cache = cache_from_cmaps(frames)
+        result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2,
+                                             species_map=smap)
+        table = mechanism.residence_dataframe(
+            mechanism.residence_events(result, guest_species="G", host_species="H",
+                                       commit_size=2, commit_duration=2))
+        assert list(table["classification"]) == ["transient"], \
+            f"{host_only} host-only frames: {list(table['classification'])}"
+        assert float(table["host_growth_after"].iloc[0]) < 0
+
+
+def test_a_restored_species_index_is_checked_before_it_is_narrowed():
+    import pytest as _pytest
+
+    from oligomer_analysis.species import SpeciesMap
+
+    for bad in (np.array([0, 65536]), np.array([0, -1]), np.array([0, 2])):
+        restored = SpeciesMap.__new__(SpeciesMap)
+        with _pytest.raises(ValueError):
+            restored.__setstate__({"names": ["A", "B"], "seg_species": bad})
+    good = SpeciesMap.__new__(SpeciesMap)
+    good.__setstate__({"names": ["A", "B"], "seg_species": np.array([0, 1])})
+    assert list(good.counts()) == [1, 1]
+
+
+def test_coana_info_and_the_report_agree_about_periodic_images(capsys):
+    from oligomer_analysis import cli, report
+    from synthetic import cache_from_cmaps
+
+    pair = np.zeros((2, 2), dtype=np.int32)
+    cache = cache_from_cmaps([pair] * 5)
+    good = [80.0, 80.0, 80.0, 90.0, 90.0, 90.0]
+    cases = {
+        "degenerate": np.tile([80.0, 0.0, 0.0, 90.0, 90.0, 90.0], (5, 1)),
+        "one good box": np.vstack([good, np.zeros((4, 6))]),
+    }
+    for what, boxes in cases.items():
+        cache.boxes = boxes
+        state = report.periodic_state(cache.meta, boxes)
+        said = report._periodic_phrase(cache.meta, boxes)
+        info_periodic = state in {"all", "some", "fallback"}
+        report_periodic = "with periodic-boundary-safe unwrapping" in said or "fallback box" in said
+        assert info_periodic == report_periodic, f"{what}: {state} vs {said!r}"
+        assert state != "all", f"{what} was called periodic throughout"
 
