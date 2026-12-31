@@ -298,3 +298,22 @@ def cache_from_cmaps(
         class_cmaps=(None if class_cmaps is None else np.asarray(class_cmaps)),
         hotspot_maps=(None if hotspot_maps is None else np.asarray(hotspot_maps)),
     )
+
+
+_CACHE_ARRAYS = ("frames", "cmaps", "nintra", "ninter", "ntotal", "n_free", "n_bound",
+                 "seg_centers", "boxes")
+
+
+def write_cache_npz(path, cache) -> None:
+    """Write a ``ContactCache`` as a cache file ``load_cache`` can read.
+
+    Tests that must call code which takes a *path* rather than a cache need a
+    real file; building one from the arrays keeps them off the trajectory
+    readers and off any fixture on disk.
+    """
+    import json
+
+    meta = dict(cache.meta or {})
+    meta.setdefault("n_frames", int(len(cache.frames)))
+    data = {name: np.asarray(getattr(cache, name)) for name in _CACHE_ARRAYS}
+    np.savez_compressed(str(path), meta_json=np.array(json.dumps(meta), dtype=object), **data)

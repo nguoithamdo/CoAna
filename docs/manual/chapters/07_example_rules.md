@@ -48,7 +48,7 @@ The fate of a lineage is defined against the target state, so moving the target 
 
 {{run: lineage_target}}
 
-Here the answer does not move: the oligomer that reaches six chains and the one that reaches ten belong to the same lineage — they are two segments of it, with the size falling to four between them — and the ten-chain segment holds that size to the end of the run, so the same five roots are on-pathway under both targets. In a run where the largest assembly only touches the target in its final frames, the same comparison usually turns most lineages *uncertain* — which is the correct answer for such a run rather than a failure of the analysis.
+Here the answer does not move, and the timeline shows why. The six-chain assembly splits into two trimers; separately, two dimers merge into a four-chain assembly; at frame 28 all three join into the ten-chain segment, which holds that size to the end of the run. The largest cluster in the system therefore falls to four between the six-chain and ten-chain segments, but no single object shrank: those are different branches of one lineage, which is why the same five roots are on-pathway under both targets. In a run where the largest assembly only touches the target in its final frames, the same comparison usually turns most lineages *uncertain* — which is the correct answer for such a run rather than a failure of the analysis.
 
 ## What to report
 

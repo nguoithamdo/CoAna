@@ -591,6 +591,26 @@ def test_report_figures_use_the_time_axis_and_the_shared_colours(run, tmp_path, 
     assert len(time_axes) >= 4, [ax.get_xlabel() for fig in seen for ax in fig.axes]
     assert not any(ax.get_xlabel() == "Frame" for fig in seen for ax in fig.axes)
 
+    # The label alone said "Time" while the data were still frame numbers, so
+    # check the coordinates against the step the report was given.
+    step = 0.5
+    last_frame = float(np.max(np.asarray(cache.frames, dtype=float)))
+    scaled = []
+    for fig in seen:
+        for ax in fig.axes:
+            if not ax.get_xlabel().startswith("Time"):
+                continue
+            for line in ax.lines:
+                xs = np.asarray(line.get_xdata(), dtype=float)
+                if xs.size > 1:
+                    scaled.append(float(np.nanmax(xs)))
+    assert scaled, "no time series to check"
+    furthest = max(scaled)
+    assert furthest <= last_frame * step + 1e-6, \
+        f"an axis labelled Time runs to {furthest}, past {last_frame * step} ns"
+    assert abs(furthest - last_frame) > 1e-6, \
+        "an axis labelled Time still carries frame numbers"
+
     house = {c.lower() for c in PALETTE.values()}
     drawn = {ln.get_color().lower() for fig in seen for ax in fig.axes for ln in ax.lines
              if isinstance(ln.get_color(), str)}
@@ -2429,6 +2449,29 @@ def test_the_gallery_draws_each_run_with_its_own_captions(tmp_path):
     assert first["alpha_whole_system"]["caption"] == "the first run"
     assert second["alpha_whole_system"]["caption"] == "the second run"
     assert dict(make_gallery.CAPTIONS) == snapshot, "a draw rewrote the shared caption table"
+    # Reading the source only proved the line exists. Draw two real galleries:
+    # with the shared table filled in place, the second described the first.
+    from synthetic import cache_from_cmaps, write_cache_npz
+
+    def _cmap(groups, n=10):
+        m = np.zeros((n, n), dtype=np.int32)
+        for group in groups:
+            members = sorted(group)
+            for i, a in enumerate(members):
+                for b in members[i + 1:]:
+                    m[a, b] = m[b, a] = 5
+        return m
+
+    frames = ([_cmap([{0, 1}])] * 4 + [_cmap([{0, 1, 2}])] * 4
+              + [_cmap([{0, 1, 2, 3}, {5, 6}])] * 4 + [_cmap([{0, 1, 2, 3, 4, 5, 6}])] * 8)
+    write_cache_npz(tmp_path / "mini.npz", cache_from_cmaps(frames))
+    before = dict(make_gallery.CAPTIONS)
+    one = make_gallery.draw_all(tmp_path / "mini.npz", tmp_path / "g1", 60, None)
+    two = make_gallery.draw_all(tmp_path / "mini.npz", tmp_path / "g2", 60, None)
+    assert one and two, "the gallery drew nothing"
+    assert all("caption" in entry for entry in one.values())
+    assert dict(make_gallery.CAPTIONS) == before, \
+        "draw_all rewrote the shared caption table, so the next run inherits this one's text"
     # A run with nothing long enough to follow skips its dashboard and says so.
     source = inspect.getsource(make_gallery.draw_all)
     assert "alpha_dashboard: skipped" in source and "if real_finished:" in source
@@ -2482,7 +2525,18 @@ def test_the_dense_phase_panel_counts_what_its_label_says():
                     m[a, b] = m[b, a] = 5
         return m
 
-    cache = cache_from_cmaps([_cmap([{0, 1}]), _cmap([{0, 1}, {2, 3}]), _cmap([{0, 1, 2, 3}])] * 2)
+    # Two populations far apart in the box: one crowded, one on its own, so a
+    # panel that flattens every segment to the same fraction is visible here.
+    frames = ([_cmap([{0, 1, 2, 3, 4, 5}, {6, 7}], 8)] * 2
+              + [_cmap([{0, 1, 2}, {3, 4, 5}, {6, 7}], 8)] * 2
+              + [_cmap([{0, 1, 2, 3, 4, 5}, {6, 7}], 8)] * 2)
+    cache = cache_from_cmaps(frames)
+    centres = np.zeros((len(frames), 8, 3), dtype=np.float32)
+    centres[:, :6] = np.array([[10, 10, 10], [11, 10, 10], [10, 11, 10],
+                               [11, 11, 10], [10, 10, 11], [11, 10, 11]], dtype=np.float32)
+    centres[:, 6] = [60, 60, 60]
+    centres[:, 7] = [61, 60, 60]
+    cache.seg_centers = centres
     result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
     fig, _axes, _series, _info = publication_figures.figure_llps_coupling(cache, result)
     # The counts come from the per-segment table, not from the figure's own
@@ -2506,6 +2560,16 @@ def test_the_dense_phase_panel_counts_what_its_label_says():
     for name, shown in counted.items():
         assert shown == expected[name], \
             f"{name}: the label says {shown} segments, the table holds {expected[name]}"
+    # The counts alone did not notice a panel drawing one flat value for every
+    # segment, so compare the points themselves with the table they came from.
+    drawn = sorted(round(float(y), 9)
+                   for ax in fig.axes for coll in ax.collections
+                   for _x, y in coll.get_offsets())
+    wanted = sorted(round(float(v), 9)
+                    for v in per_segment["mean_dense_fraction_of_members"]
+                    if np.isfinite(float(v)))
+    assert drawn == wanted, f"the panel draws {drawn}, the table holds {wanted}"
+    assert len(set(wanted)) > 1, "the fixture cannot tell a flattened panel from a true one"
     _plt.close(fig)
 
 
@@ -2534,7 +2598,8 @@ def test_the_hotspot_figure_draws_the_values_it_ranked():
         cache, inter_thresh=1, cluster_min_size=2,
         target_config=oa.TargetStateConfig(min_size=4, min_duration=2, min_contribution=0.5))
     fig, ax, table = publication_figures.figure_contact_hotspots(cache, result, inter_thresh=1, top_n=10)
-    if not table.empty:
+    assert not table.empty, "this fixture is supposed to rank contacts; nothing was ranked"
+    if True:
         drawn = [float(p.get_width()) for p in ax.patches]
         column = ("log2_enrichment_on_vs_off" if table.attrs.get("comparable", True)
                   else ("on_frequency" if "on-pathway" in (table.attrs.get("fate_classes") or [])
@@ -2641,6 +2706,10 @@ def test_a_calibrated_axis_keeps_the_oligomers_inside_it():
         assert drawn, "nothing was drawn"
         assert min(drawn) >= low - 1e-9 and max(drawn) <= high + 1e-9, \
             f"max_oligomer_size={limit}: drew at {max(drawn)} outside ({low}, {high})"
+        # Clamping must not move a segment to a size it never had: the jitter
+        # is small, so every drawn value stays near the real size of 2.
+        assert all(abs(v - 2.0) < 0.75 for v in drawn), \
+            f"max_oligomer_size={limit}: a dimer was drawn at {sorted(set(drawn))}"
         _plt.close(fig)
 
 
@@ -2747,6 +2816,26 @@ def test_two_runs_may_not_write_one_column_with_two_meanings(tmp_path):
     for path, label in zip(paths, ["one", "two"]):
         compare.compare_caches([path], labels=[label], include_lineage=False)
 
+    def _run(names, name):
+        pair = np.zeros((2, 2), dtype=np.int32)
+        pair[0, 1] = pair[1, 0] = 5
+        cache = cache_from_cmaps([pair] * 8)
+        cache.meta["species"] = [dict(name=n, beads=1, count=1) for n in names]
+        path = tmp_path / name
+        cache_io.save_contact_cache(cache, path, save_csv_stats=False)
+        return path
+
+    # The same clash through another suffix: K_A_host_ranked of species A reads
+    # as K of a species called A_host_ranked in the other run. Only checking
+    # `_sd` would have let this one through.
+    clashing = [_run(("A", "B"), "d1.npz"), _run(("A_host_ranked", "B"), "d2.npz")]
+    with _pytest.raises(ValueError, match="different"):
+        compare.compare_caches(clashing, labels=["one", "two"], include_lineage=False)
+    # And a campaign whose species differ without clashing is still accepted.
+    fine = [_run(("A", "B"), "e1.npz"), _run(("A", "host"), "e2.npz")]
+    table = compare.compare_caches(fine, labels=["one", "two"], include_lineage=False)
+    assert len(table) == 2 and "K_A" in table.columns
+
 
 def test_grouping_keeps_the_condition_it_groups_by():
     """A descriptor named like a group column was overwritten by the statistic."""
@@ -2817,12 +2906,321 @@ def test_coana_info_and_the_report_agree_about_periodic_images(capsys):
         "degenerate": np.tile([80.0, 0.0, 0.0, 90.0, 90.0, 90.0], (5, 1)),
         "one good box": np.vstack([good, np.zeros((4, 6))]),
     }
+    from synthetic import write_cache_npz
+
     for what, boxes in cases.items():
         cache.boxes = boxes
         state = report.periodic_state(cache.meta, boxes)
         said = report._periodic_phrase(cache.meta, boxes)
-        info_periodic = state in {"all", "some", "fallback"}
         report_periodic = "with periodic-boundary-safe unwrapping" in said or "fallback box" in said
-        assert info_periodic == report_periodic, f"{what}: {state} vs {said!r}"
         assert state != "all", f"{what} was called periodic throughout"
+        # Run the command itself: reading the helper left the command free to
+        # keep its own, looser rule, which is how the two disagreed before.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "c.npz"
+            write_cache_npz(path, cache)
+            code = cli.main(["info", str(path)])
+        assert code == 0, f"{what}: coana info failed"
+        printed = capsys.readouterr().out
+        line = next((ln for ln in printed.splitlines() if ln.strip().startswith("pbc")), "")
+        assert line, f"{what}: no pbc line in {printed!r}"
+        info_periodic = ("yes" in line) or ("in " in line and "of" in line)
+        assert info_periodic == report_periodic, f"{what}: {line.strip()!r} vs {said!r}"
+    # A cache that stores no boxes at all says so in both places, rather than
+    # the report promising unwrapping while the command says "no box stored".
+    no_boxes = cache_from_cmaps([pair] * 3)
+    no_boxes.boxes = np.zeros((0, 6), dtype=np.float32)
+    assert report.periodic_state(no_boxes.meta, None) == "unknown"
+    phrase = report._periodic_phrase(no_boxes.meta, None)
+    assert "does not record" in phrase, phrase
+    assert "with periodic-boundary-safe unwrapping" not in phrase
 
+# --------------------------------------------------------------------------- #
+# round 11: what the two reviewers found in the round-10 fixes
+# --------------------------------------------------------------------------- #
+
+
+def _groups_cmap(groups, n):
+    """A contact map in which every named group is one fully connected cluster."""
+    m = np.zeros((n, n), dtype=np.int32)
+    for group in groups:
+        members = sorted(group)
+        for i, a in enumerate(members):
+            for b in members[i + 1:]:
+                m[a, b] = m[b, a] = 5
+    return m
+
+
+def _guest_run(host_only_frames, empty_frames):
+    """A guest that leaves a trimer, which then stays a dimer and may dissolve."""
+    import oligomer_analysis as oa
+    from oligomer_analysis.species import SpeciesMap
+    from synthetic import cache_from_cmaps
+
+    frames = ([_groups_cmap([{0, 1, 2}], 3)] * 5
+              + [_groups_cmap([{0, 1}], 3)] * host_only_frames
+              + [_groups_cmap([], 3)] * empty_frames)
+    cache = cache_from_cmaps(frames)
+    smap = SpeciesMap(names=("H", "G"), seg_species=np.array([0, 0, 1], dtype=np.int16))
+    result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2,
+                                          species_map=smap)
+    return cache, result
+
+
+def test_both_modes_agree_about_an_assembly_that_fell_apart():
+    """A visit whose host dissolved is transient however the events were built."""
+    from oligomer_analysis import mechanism
+
+    _, result = _guest_run(host_only_frames=2, empty_frames=6)
+    seen = {}
+    for mode in ("branch", "lineage"):
+        events = mechanism.residence_events(result, guest_species="G", host_species="H",
+                                            commit_size=2, commit_duration=2, mode=mode)
+        table = mechanism.residence_dataframe(events)
+        assert len(table) == 1, f"{mode}: {len(table)} visits"
+        seen[mode] = (float(table["host_growth_after"].iloc[0]),
+                      str(table["classification"].iloc[0]))
+    assert seen["branch"] == seen["lineage"], seen
+    growth, label = seen["branch"]
+    assert label == "transient", f"a dissolved assembly was called {label}"
+    assert growth == -2.0, f"growth after was {growth}, not the host it lost"
+
+
+def test_a_window_the_run_ends_inside_is_not_a_measurement():
+    """No follow-up means no number, in both modes, not a growth of zero."""
+    import math
+
+    from oligomer_analysis import mechanism
+
+    _, result = _guest_run(host_only_frames=2, empty_frames=0)
+    for mode in ("branch", "lineage"):
+        events = mechanism.residence_events(result, guest_species="G", host_species="H",
+                                            commit_size=2, commit_duration=2, mode=mode,
+                                            after_window=50)
+        table = mechanism.residence_dataframe(events)
+        assert len(table) == 1
+        value = float(table["host_growth_after"].iloc[0])
+        assert math.isnan(value), f"{mode}: reported {value} with no frames to look at"
+        assert "could not be followed" in str(table["reason"].iloc[0]).lower(), \
+            table["reason"].iloc[0]
+
+
+def test_a_species_index_is_never_read_from_text():
+    """Only whole numbers index species: not strings, booleans or complex values."""
+    from decimal import Decimal
+
+    from oligomer_analysis.species import SpeciesMap
+
+    names = ("A", "B", "C")
+    refused = {
+        "object strings": np.array(["0", "2", "100"], dtype=object),
+        "unicode strings": np.array(["0", "2", "100000"]),
+        "mixed": np.array([0, "1"], dtype=object),
+        "complex": np.array([0 + 0j, 1 + 1j]),
+        "booleans": np.array([False, True]),
+        "a Decimal a float cannot hold": np.array([Decimal("1.00000000000000000001")], dtype=object),
+        "a fraction": np.array([0.0, 0.5]),
+        "out of range": np.array([0, 3]),
+        "negative": np.array([0, -1]),
+    }
+    for what, values in refused.items():
+        with pytest.raises(ValueError):
+            SpeciesMap(names=names, seg_species=values)
+    # The honest cases still work, including whole numbers stored as floats.
+    assert list(SpeciesMap(names=names, seg_species=np.array([0, 1, 2])).seg_species) == [0, 1, 2]
+    assert list(SpeciesMap(names=names, seg_species=np.array([0.0, 2.0])).seg_species) == [0, 2]
+    kept = SpeciesMap(names=names, seg_species=np.array([2, 0], dtype=object))
+    assert list(kept.seg_species) == [2, 0] and kept.seg_species.dtype == np.int16
+
+
+def test_a_control_with_no_oligomer_still_draws_its_panels():
+    """A run in which nothing aggregated is a control, not a crash."""
+    import matplotlib.pyplot as _plt
+
+    import oligomer_analysis as oa
+    from oligomer_analysis import publication_figures
+    from synthetic import cache_from_cmaps
+
+    free = cache_from_cmaps([np.zeros((4, 4), dtype=np.int32)] * 4)
+    result = oa.build_lineages_from_cache(free, inter_thresh=1, cluster_min_size=2)
+    assert not result.segments, "the control is supposed to hold no oligomer"
+    for name, call in (
+        ("llps", lambda: publication_figures.figure_llps_coupling(free, result)),
+        ("predictors", lambda: publication_figures.figure_commitment_predictors(
+            free, result, inter_thresh=1)),
+        ("hotspots", lambda: publication_figures.figure_contact_hotspots(
+            free, result, inter_thresh=1)),
+    ):
+        out = call()
+        fig = out[0]
+        assert isinstance(fig, _plt.Figure), name
+        texts = [t.get_text() for ax in fig.axes for t in ax.texts]
+        assert any(t.strip() for t in texts) or fig.axes, f"{name} drew an empty panel"
+        _plt.close(fig)
+
+
+def test_a_strip_of_snapshots_follows_the_index_not_the_frame_number():
+    """A cache holding one frame number twice still draws each panel's own frame."""
+    import matplotlib.pyplot as _plt
+
+    from oligomer_analysis import monitor as _monitor
+    from synthetic import cache_from_cmaps
+
+    pair = _groups_cmap([{0, 1}], 4)
+    empty = np.zeros((4, 4), dtype=np.int32)
+    cache = cache_from_cmaps([pair, empty, pair, pair])
+    # A subset taken by indices can repeat a frame number; the lookup from
+    # number to index then resolved index 0 to index 1's empty contacts.
+    cache.frames = np.array([0, 0, 5, 10], dtype=np.int64)
+    from oligomer_analysis.models import Pathway
+
+    pathway = Pathway(label="oli1", start_idx=0, start_frame=0, duration=4,
+                      sizes=[2, 0, 2, 2],
+                      sets=[frozenset({0, 1}), frozenset({0, 1}),
+                            frozenset({0, 1}), frozenset({0, 1})])
+    fig, _, rows = _monitor.plot_small_world_range(
+        cache, [pathway], "oli1", 0, 3, 1, by="pathway_index", show=False)
+    table = rows if hasattr(rows, "columns") else __import__("pandas").DataFrame(rows)
+    assert len(table) == 4, table
+    column = next(c for c in ("m", "n_edges", "edges", "m_edges") if c in table.columns)
+    edges = [int(v) for v in table[column]]
+    assert edges[0] == 1, f"the first panel drew {edges[0]} edges, not the dimer it holds"
+    assert edges[1] == 0, f"the second panel drew {edges[1]} edges for an empty frame"
+    assert [int(v) for v in table["frame"]] == [0, 0, 5, 10]
+    _plt.close(fig)
+
+
+def test_grouping_a_grouped_table_again_is_allowed():
+    """Only a grouping column can be overwritten, so descriptors may stay."""
+    import pandas as pd
+
+    from oligomer_analysis.compare import group_summary
+
+    runs = pd.DataFrame({
+        "label": ["a", "b", "c", "d"],
+        "salt": [100, 100, 200, 200],
+        "replica": [1, 2, 1, 2],
+        "largest_cluster_late": [4.0, 6.0, 8.0, 10.0],
+    })
+    first = group_summary(runs, by=["salt", "replica"], metrics=["largest_cluster_late"])
+    assert {"runs", "mixed_columns"} <= set(first.columns)
+    # `runs` and `mixed_columns` are descriptors of this table, not grouping
+    # columns: grouping it again must work.
+    again = group_summary(first, by=["salt"], metrics=["largest_cluster_late_mean"])
+    assert len(again) == 2 and "largest_cluster_late_mean_mean" in again.columns
+    # Grouping by a name the function writes itself is still refused.
+    with pytest.raises(ValueError, match="writes these columns itself"):
+        group_summary(runs.assign(n_runs=1), by=["n_runs"], metrics=["largest_cluster_late"])
+
+
+def test_the_report_follows_the_minimum_size_it_was_given():
+    """With a floor of three, no tile, panel or label counts dimers."""
+    import re
+
+    import oligomer_analysis as oa
+    from oligomer_analysis import report
+    from synthetic import cache_from_cmaps
+
+    pair = _groups_cmap([{0, 1}], 4)
+    cache = cache_from_cmaps([pair] * 6)
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "r.html"
+        report.generate_html_report(cache, str(out), inter_thresh=1, include_lineage=False,
+                                    verbose=False, lineage_kwargs={"cluster_min_size": 3})
+        page = out.read_text(encoding="utf-8")
+    m = re.search(r'<div class="v">([^<]*)</div><div class="k">Largest oligomer</div>', page)
+    assert m, "the header tile is missing"
+    assert m.group(1).strip() in {"0", "-", "0.0"}, \
+        f"a dimer-only run reported a largest oligomer of {m.group(1)!r} with a floor of three"
+    assert "cluster_min_size" in page, "the report does not record the floor it used"
+    # The panel's own label is drawn inside the figure, so read it from the
+    # function that draws it rather than from the page.
+    import pandas as pd
+
+    frame = pd.DataFrame({"frame": [0, 1], "n_clusters": [0, 0],
+                          "largest_cluster": [0, 0], "mean_cluster_size": [0.0, 0.0]})
+    drawn = []
+    real = report._fig_b64
+
+    def _keep(fig, *a, **kw):
+        drawn.append([ax.get_ylabel() for ax in fig.axes])
+        return real(fig, *a, **kw)
+
+    report._fig_b64, _ = _keep, None
+    try:
+        report._fig_cluster_panels(frame, None, cluster_min_size=3)
+    finally:
+        report._fig_b64 = real
+    assert drawn and any("\u2265 3 monomers" in label for label in drawn[0]), drawn
+
+
+def test_thinning_never_empties_a_pathway_row():
+    """A selected pathway keeps at least one sampled frame, whatever the stride."""
+    import matplotlib.pyplot as _plt
+    import pandas as pd
+
+    from oligomer_analysis import heatmaps as _heatmaps
+
+    df = pd.DataFrame({
+        "label": ["oli1", "oli1", "oli2"],
+        "display_label": ["oli1", "oli1", "oli2"],
+        "frame": [0, 1, 100000],
+        "size": [2, 2, 2],
+    })
+    fig, ax, matrix, labels, frames = _heatmaps.plot_pathway_presence_heatmap_safe(
+        df, min_duration=1, max_frames=50, show=False)
+    grid = [int(f) for f in frames]
+    assert labels == ["oli1", "oli2"], labels
+    assert 100000 in grid, "the only frame of oli2 was thinned away, leaving a blank row"
+    per_row = [int(np.count_nonzero(~np.isnan(np.asarray(row, dtype=float)))) for row in matrix]
+    assert all(n > 0 for n in per_row), f"a row has no cell at all: {per_row}"
+    _plt.close(fig)
+
+
+def test_every_commitment_column_is_documented():
+    """`features --commitment` writes nine columns; all of them have an entry."""
+    import oligomer_analysis as oa
+    from oligomer_analysis import column_docs
+    from synthetic import cache_from_cmaps
+
+    frames = ([_groups_cmap([{0, 1}], 5)] * 3 + [_groups_cmap([{0, 1, 2}], 5)] * 3
+              + [_groups_cmap([{0, 1, 2, 3}], 5)] * 3)
+    cache = cache_from_cmaps(frames)
+    result = oa.build_lineages_from_cache(cache, inter_thresh=1, cluster_min_size=2)
+    table = oa.build_feature_table(cache, result, inter_thresh=1, include_commitment=True)
+    missing = [c for c in table.columns
+               if column_docs.describe(c, table=column_docs.PLAIN) == column_docs.UNKNOWN]
+    assert not missing, f"undocumented: {missing}"
+    # The merge suffix is not a second quantity, and the mean is over frames.
+    assert "merge" in column_docs.describe("mean_size_commitment", table=column_docs.PLAIN)
+    assert "over the segment's frames" in column_docs.describe("mean_commitment",
+                                                               table=column_docs.PLAIN)
+    assert "not a mean over records" in column_docs.describe("mean_commitment",
+                                                             table=column_docs.PLAIN)
+
+
+def test_one_name_can_mean_one_thing_per_table():
+    """`n_frames` is the run's length in a campaign and the test's window elsewhere."""
+    from oligomer_analysis import column_docs
+
+    campaign = column_docs.describe("n_frames", table="compare")
+    plain = column_docs.describe("n_frames", table=column_docs.PLAIN)
+    assert campaign != plain
+    assert "run" in campaign
+    for word in ("converged.csv", "partition.csv"):
+        assert word in plain, plain
+
+
+def test_a_gap_before_the_first_sighting_is_censoring_too():
+    """An oligomer first seen after a long gap has no measured lifetime."""
+    from oligomer_analysis.monitor import _closing_step
+
+    # Analysed at 0, then not again until 100: the record first seen at 100 may
+    # have formed at any time after frame 0.
+    step, closed = _closing_step([0, 100, 101, 102], [100, 101])
+    assert not closed, "a record whose age is unknown was called a measured lifetime"
+    # With a regular stride the previous analysed frame is one step back.
+    assert _closing_step([0, 5, 10, 15], [5, 10]) == (5, True)
+    assert _closing_step([0, 1, 2, 3], [1, 2]) == (1, True)
+    # Still there in the first analysed frame: left-censored, as before.
+    assert _closing_step([0, 5, 10, 15], [0, 5]) == (5, False)

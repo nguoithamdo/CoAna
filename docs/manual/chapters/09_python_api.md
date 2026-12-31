@@ -18,7 +18,8 @@ A cache is loaded, never rebuilt, unless you are starting from a trajectory:
 import oligomer_analysis as oa
 
 cache = oa.load_cache("out/growth.npz")                    # existing cache
-cache = oa.precompute_cache(...)                           # from a trajectory
+oa.precompute_cache(...)                                   # writes a cache file
+cache = oa.load_cache("out/new.npz")                       # then read it back
 every_second = oa.subset_cache_by_indices(cache, range(0, len(cache.frames), 2))
 window = oa.subset_cache_by_frames(cache, range(10, 31))   # by trajectory frame number
 ```
@@ -53,7 +54,7 @@ Nothing in that loop reads a trajectory, so a sweep over fifty runs takes second
 
 {{run: api_figure}}
 
-Most plotting functions return `(fig, ax)`, or a tuple beginning with the figure, so the figure can be combined with your own axes, annotated, or saved in several formats at once. A few return the thing they computed instead — `plot_size_transition_matrix` returns the matrix it drew, and `draw_transition_graph_from_prob` the graph — and those draw into the axes you pass them, so take the figure from your own `plt.subplots()` rather than from the return value. `save_figure` writes each format at 600 dpi with the fonts embedded.
+Most plotting functions return `(fig, ax)`, or a tuple beginning with the figure, so the figure can be combined with your own axes, annotated, or saved in several formats at once. A few return the thing they computed instead: `plot_size_transition_matrix` returns the matrix it drew and takes an `ax`, so pass your own and keep the figure from `plt.subplots()`; `draw_transition_graph_from_prob` returns the graph but takes no `ax`: it builds its own figure, which it does not return, so save it from inside the call (`show=False` then `plt.gcf()`), or lay the network out yourself from the graph it gives back. `save_figure` writes each format at 600 dpi with the fonts embedded.
 
 To draw on an axis you created yourself, use the style context manager, which leaves the user's own matplotlib settings untouched:
 

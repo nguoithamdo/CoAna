@@ -507,6 +507,12 @@ def residence_events(
         )
 
     all_frames = sorted(lineage_of)
+    # How many frames the analysis looked at, which is not how many hold a
+    # lineage: a run whose clusters all dissolve has frames after the last
+    # lineage, and those are what tell a dissolution from the end of the run.
+    n_analysed = len(getattr(result, "frames_clusters", ()) or ())
+    if not n_analysed:
+        n_analysed = (all_frames[-1] + 1) if all_frames else 0
     lineage_last: Dict[str, int] = {}
     for lin_id, series in lineage_host.items():
         lineage_last[lin_id] = max(series)
@@ -552,6 +558,7 @@ def residence_events(
                     growth_min=growth_min,
                     end_tolerance=end_tolerance,
                     frame_number=frame_number,
+                    n_frames=n_analysed,
                 )
             )
 
@@ -619,13 +626,19 @@ def _branch_residence_events(
             # inside the window was called catalytic. A dissolved assembly holds
             # no host chains. Running out of trajectory is a different thing and
             # still leaves the comparison missing.
-            window_end = min(int(b) + int(after_window), int(last_frame))
+            window_end = int(b) + int(after_window)
             stopped_at = int(t_after) if t_after is not None else int(b)
             stopped_k = k_after if t_after is not None else k_exit
-            dissolved = (stopped_at < window_end
+            dissolved = (stopped_at < min(window_end, int(last_frame))
                          and tracks.succ[stopped_at][stopped_k] is None)
             if dissolved:
                 growth_after = float(-host_exit)
+            elif window_end > int(last_frame):
+                # The trajectory ends inside the window: nobody saw what the
+                # assembly did next, and comparing it at whatever frame the run
+                # happened to stop at called two frames of follow-up a complete
+                # window and the visit catalytic.
+                growth_after = float("nan")
             elif t_after is not None:
                 growth_after = float(tracks.host(t_after, k_after) - host_exit)
             else:
@@ -690,6 +703,7 @@ def _build_event(
     growth_min: int,
     end_tolerance: int,
     frame_number,
+    n_frames: Optional[int] = None,
 ) -> ResidenceEvent:
     host_series = lineage_host.get(lineage_id, {})
     during = [
@@ -707,9 +721,18 @@ def _build_event(
     # actually occupies rather than assuming after_idx is present.
     candidates = [f for f in host_series if end_idx <= f <= after_idx]
     host_after = host_series[max(candidates)] if candidates else None
-    growth_after = (
-        float(host_after - host_exit) if host_after is not None else float("nan")
-    )
+    window_end = end_idx + int(after_window)
+    if last_idx < window_end and n_frames is not None and last_idx < int(n_frames) - 1:
+        # The lineage is gone before the window is out: it holds no host
+        # chains, which is what branch mode records. Reading the host count at
+        # the last frame it occupied called a visit whose assembly fell apart
+        # catalytic in this mode while branch mode called it transient.
+        growth_after = float(-host_exit)
+    elif host_after is None or (n_frames is not None and window_end > int(n_frames) - 1):
+        # Nothing to compare, or the trajectory itself ends inside the window.
+        growth_after = float("nan")
+    else:
+        growth_after = float(host_after - host_exit)
 
     commit = commit_idx.get(lineage_id)
     committed = commit is not None

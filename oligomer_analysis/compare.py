@@ -492,12 +492,16 @@ def group_summary(
     # to prevent, by a different route.
     produced = {"n_runs", "mixed_columns", "runs"}
     produced |= {f"{m}{suffix}" for m in metrics for suffix in ("_mean", "_sd", "_sem", "_n")}
-    taken = sorted(produced.intersection(set(by) | set(descriptor_cols)))
+    # Only the grouping columns are at risk: they are written into the output,
+    # where the statistic of the same name would replace them. A descriptor
+    # that is not grouped by is read for the mixed-columns check and never
+    # written, so refusing it as well turned away a second grouping of a
+    # grouped table, whose own `runs` and `mixed_columns` are descriptors.
+    taken = sorted(produced.intersection(set(by)))
     if taken:
         raise ValueError(
-            "group_summary writes these columns itself, so grouping by them, or "
-            f"carrying them as descriptors, would lose them: {taken}. Rename the "
-            "descriptor, or drop it with ignore=."
+            f"group_summary writes these columns itself, so grouping by them would "
+            f"lose them: {taken}. Rename the descriptor before grouping."
         )
 
     rows: List[Dict[str, object]] = []

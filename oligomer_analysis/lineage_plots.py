@@ -116,7 +116,14 @@ def _segment_end(seg, step: int, analysed: np.ndarray) -> float:
     later = analysed[analysed > last] if analysed.size else np.array([], dtype=np.int64)
     if not later.size:
         return float(last)
-    return float(min(last + _frame_step(seg.frames, step), int(later[0])))
+    # The next analysed frame is where the bar stops. Its own spacing is used
+    # only to stop it earlier, and a segment seen in one frame has none: taking
+    # the global step there, which is 1 whenever no segment spans two frames,
+    # drew a fifth of a bar on a cache sampled every five frames.
+    own = _frame_step(seg.frames, 0)
+    if own <= 0:
+        own = step if step > 0 else int(later[0]) - last
+    return float(min(last + own, int(later[0])))
 
 
 @styled
@@ -340,7 +347,10 @@ def plot_lineage_graph(
                 low, high = 0.0, float(cal.max_oligomer_size)
             else:
                 low = high = None
-            if low is not None:
+            # Only the jitter is taken back. An oligomer genuinely larger than
+            # the axis asked for stays where its size puts it, outside the
+            # figure: clamping it too drew a ten-chain assembly as a tetramer.
+            if low is not None and low <= seg.mean_size <= high:
                 placed = min(max(placed, low), high)
             ypos[seg.segment_id] = placed
         seg_by_id = {seg.segment_id: seg for seg in result.segments}

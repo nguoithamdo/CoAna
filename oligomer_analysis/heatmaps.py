@@ -131,6 +131,19 @@ def plot_pathway_presence_heatmap_safe(
     if max_frames is not None and n_grid > int(max_frames):
         stride = int(math.ceil(n_grid / int(max_frames)))
     grid = np.arange(int(observed[0]), int(observed[-1]) + 1, step0 * stride, dtype=np.int64)
+    if stride > 1 and len(labels_to_plot):
+        # Thinning must not empty a row. A pathway whose frames all fall
+        # between two kept columns was drawn as a blank line, which reads as
+        # "never present" rather than "not sampled here", so one frame of each
+        # such pathway is added to the grid.
+        kept = set(int(f) for f in grid)
+        extra = []
+        for label in labels_to_plot:
+            frames_here = df.loc[df["label"] == label, "frame"].astype(np.int64)
+            if len(frames_here) and not any(int(f) in kept for f in frames_here):
+                extra.append(int(frames_here.iloc[0]))
+        if extra:
+            grid = np.array(sorted(kept | set(extra)), dtype=np.int64)
     heatmap_frames = [int(f) for f in grid]
 
     matrix = np.full((len(labels_to_plot), len(grid)), np.nan)

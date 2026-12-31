@@ -240,7 +240,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
         "some": (f"in {counted[0]} of {counted[1]} frames" if counted else "in some frames"),
         "fallback": f"yes, from the fallback box {tuple(meta.get('fallback_box') or ())}",
         "none": "no usable box stored",
-        "unknown": "no box stored",
+        # Not "no box": the array is absent, so the cache says nothing either
+        # way, which is what the report's Methods sentence now states too.
+        "unknown": "not recorded in this cache (no boxes stored)",
     }[state]
     print(f"  pbc    : {pbc}")
     if meta.get("selection"):

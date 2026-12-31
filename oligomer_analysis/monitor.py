@@ -432,8 +432,11 @@ def _draw_size_transition_network(ax, M: np.ndarray, labels: np.ndarray, *, thr:
 
     Edges are the conditional probabilities P(size b at t+1 | size a at t) above
     ``thr``; growth (b > a) in blue, shrinkage in vermillion, width proportional
-    to probability. Node area shows how often each size occurs (``mass``) or the
-    size itself (``size``).
+    to probability. Node area shows the traffic through each size -- the
+    transitions into it plus the transitions out of it (``mass``) -- or the
+    size itself (``size``). Traffic is not abundance: two dimers merging into
+    one tetramer give both sizes a mass of two, although the dimer occurred
+    twice as often.
     """
     import networkx as nx
     from matplotlib.lines import Line2D
@@ -842,6 +845,23 @@ def _closing_step(cache_frames, frames) -> tuple:
     # explains. The span is a lower bound, not a lifetime.
     record_first = int(np.min(frames)) if np.size(frames) else None
     left_censored = bool(cf.size and record_first is not None and record_first <= int(np.min(cf)))
+
+    def _start_unknown(scale) -> bool:
+        """Whether the record's age at its first observation is unknown.
+
+        A gap before the first observation does the same to the start as a gap
+        after the last one does to the end: a record first seen at frame 100 of
+        a cache holding 0, 100, 101, 102 may have formed at any time after
+        frame 0, so its span is a lower bound and not a measured lifetime. With
+        a regular stride the previous analysed frame is one step back and
+        nothing changes.
+        """
+        if left_censored or record_first is None or not cf.size or scale is None:
+            return left_censored
+        before = cf[cf < record_first]
+        if not before.size:
+            return False
+        return bool(int(record_first) - int(np.max(before)) > int(scale))
     # "The next analysed frame" only means something while the frames run
     # forward: in a cache whose frames repeat or go backwards there is no next
     # one, and the record is reported over the span it covers instead.
@@ -856,7 +876,7 @@ def _closing_step(cache_frames, frames) -> tuple:
         return 0, False
     step = _trajectory_step(cf if cf.size > 1 else record)
     if step is not None:
-        return int(step), not left_censored
+        return int(step), not _start_unknown(step)
     if record.size < 2:
         # One observation on an irregular cache: the next analysed frame may be
         # far away, and nothing says the record lasted into the gap.
@@ -870,7 +890,7 @@ def _closing_step(cache_frames, frames) -> tuple:
         return 0, False
     own = int(np.min(gaps))
     if next_gap <= own:
-        return next_gap, not left_censored
+        return next_gap, not _start_unknown(own)
     return own, False
 
 
@@ -1022,10 +1042,10 @@ def _draw_panel(fig, ax, panel_id: int, *, cache: ContactCache, pathway: Pathway
             if not hide_member_curves:
                 for k, curve in enumerate(msd_out["msd_members"]):
                     ax.plot(lag_x, curve, linewidth=0.5, alpha=0.5, color=PALETTE["grey"],
-                            label="Members" if k == 0 else None)
-            ax.plot(lag_x, msd_out["msd_mean"], color=PALETTE["blue"], label="Member mean", linewidth=1.2)
+                            label="Peak members" if k == 0 else None)
+            ax.plot(lag_x, msd_out["msd_mean"], color=PALETTE["blue"], label="Peak-member mean", linewidth=1.2)
             if not hide_oligomer_curve:
-                ax.plot(lag_x, msd_out["msd_oligo"], color=PALETTE["vermillion"], label="Oligomer centre", linewidth=1.2)
+                ax.plot(lag_x, msd_out["msd_oligo"], color=PALETTE["vermillion"], label="Peak-member centre", linewidth=1.2)
             ax.set_xlabel("Lag (analysed frames, unevenly spaced)" if irregular_lag
                           else time_label(cal, lag=True))
             ax.set_ylabel("MSD (Å$^2$)")
@@ -1274,10 +1294,13 @@ def plot_small_world_range(
         ax = axes[k]
         cache_idx = start_idx + t
         fr_num = int(cache.frames[cache_idx])
+        # By index: the frame number is ambiguous on a cache that holds one
+        # frame twice (a subset taken by indices), and the lookup from number
+        # to index then drew a different frame's contacts.
         info = _draw_panel9_style_snapshot_on_ax(
-            ax=ax, cache=cache, members=sets[t], frame=fr_num, inter_thresh=inter_thresh, label_map=label_map,
-            n_rand=n_rand, seed=seed + k, frame_is_index=False, node_size=panel9_node_size,
-            calibration=calibration, weight_range=span,
+            ax=ax, cache=cache, members=sets[t], frame=cache_idx, inter_thresh=inter_thresh,
+            label_map=label_map, n_rand=n_rand, seed=seed + k, frame_is_index=True,
+            node_size=panel9_node_size, calibration=calibration, weight_range=span,
         )
         rows.append({
             "label": target_label,

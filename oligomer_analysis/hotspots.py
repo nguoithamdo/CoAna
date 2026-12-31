@@ -79,6 +79,13 @@ def contact_enrichment_on_vs_off(freq_df: pd.DataFrame, *, pseudocount: float = 
     # quote. Such a ratio is not estimable and is reported as such.
     classes = set(freq_df["fate"].unique()) if "fate" in freq_df else set()
     comparable = {"on-pathway", "off-pathway"} <= classes
+    # Which class the single-class ranking belongs to. "Not on-pathway" does
+    # not mean off-pathway: a run of uncertain lineages only has neither, and
+    # calling its contacts off-pathway named a population that does not exist.
+    ranked_by = None
+    if not comparable:
+        present = [c for c in ("on-pathway", "off-pathway", "uncertain") if c in classes]
+        ranked_by = present[0] if len(present) == 1 else None
     if "on-pathway" not in pivot:
         pivot["on-pathway"] = 0.0
     if "off-pathway" not in pivot:
@@ -93,10 +100,21 @@ def contact_enrichment_on_vs_off(freq_df: pd.DataFrame, *, pseudocount: float = 
         pivot["enrichment_on_vs_off"] = float("nan")
         pivot["log2_enrichment_on_vs_off"] = float("nan")
         # Without an enrichment to rank by, the most frequent contacts of the
-        # class that does exist come first.
-        present = "on_frequency" if "on-pathway" in classes else "off_frequency"
-        pivot = pivot.sort_values(present, ascending=False)
+        # class that does exist come first. With no single class to rank by --
+        # no lineage at all, or classes this table has no column for -- the
+        # frequency of whatever was measured is used, and the attributes say
+        # there is nothing to compare.
+        if ranked_by in ("on-pathway", "off-pathway"):
+            column = "on_frequency" if ranked_by == "on-pathway" else "off_frequency"
+        else:
+            other = [c for c in pivot.columns if c in classes]
+            pivot["measured_frequency"] = (pivot[other].max(axis=1) if other
+                                           else pivot[["on_frequency", "off_frequency"]].max(axis=1))
+            column = "measured_frequency"
+        pivot = pivot.sort_values(column, ascending=False)
+        pivot.attrs["ranked_column"] = column
     pivot.attrs["comparable"] = bool(comparable)
+    pivot.attrs["ranked_by"] = ranked_by
     pivot.attrs["fate_classes"] = sorted(classes)
     return pivot
 

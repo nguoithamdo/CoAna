@@ -272,12 +272,37 @@ class SpeciesMap:
         if len(self.names) == 0:
             raise ValueError("at least one species name is required.")
         if given.size:
-            if not np.issubdtype(given.dtype, np.integer):
-                whole = np.equal(np.mod(given.astype(np.float64), 1.0), 0.0)
-                if not bool(np.all(whole)):
-                    raise ValueError("seg_species must hold whole numbers.")
-            lo = int(np.min(given))
-            hi = int(np.max(given))
+            if np.issubdtype(given.dtype, np.integer):
+                values = [int(v) for v in given.ravel().tolist()]
+            else:
+                # Element by element, and never through a float: a Decimal a
+                # float cannot hold was rounded to a whole number before
+                # anything looked at it, and the min and max of an array of
+                # strings are lexicographic, so "100" passed a range check
+                # against three species and then wrapped round in int16.
+                if given.dtype == np.bool_:
+                    raise ValueError(
+                        "seg_species holds booleans; it must hold species indices, "
+                        "one per chain, not a mask."
+                    )
+                if np.issubdtype(given.dtype, np.complexfloating):
+                    raise ValueError("seg_species must hold real whole numbers.")
+                values = []
+                for value in given.ravel().tolist():
+                    if isinstance(value, (str, bytes, bool)) or value is None:
+                        raise ValueError(
+                            f"seg_species holds {value!r}, which is not a species index."
+                        )
+                    try:
+                        whole = int(value)
+                    except (TypeError, ValueError):
+                        raise ValueError(
+                            f"seg_species holds {value!r}, which is not a whole number."
+                        ) from None
+                    if value != whole:
+                        raise ValueError("seg_species must hold whole numbers.")
+                    values.append(whole)
+            lo, hi = min(values), max(values)
             if lo < 0:
                 raise ValueError(f"seg_species holds a negative species index ({lo}).")
             if hi >= len(self.names):
@@ -285,7 +310,9 @@ class SpeciesMap:
                     f"seg_species references species {hi} but only "
                     f"{len(self.names)} names were given."
                 )
-        self.seg_species = given.astype(np.int16)
+            self.seg_species = np.asarray(values, dtype=np.int16).reshape(given.shape)
+        else:
+            self.seg_species = given.astype(np.int16)
         # Every map passes the name check, however it was built. Checking the
         # spec alone let a cache written before this version, or a map built in
         # Python, go on overwriting the columns it collides with.

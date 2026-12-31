@@ -187,7 +187,7 @@ def _boxed_frames(boxes) -> Optional[Tuple[int, int]]:
     # Six components, as precompute.valid_box requires of the box Stage A uses
     # and as _valid_fallback requires of a supplied one. Accepting three here
     # while refusing three there answered the same question two ways.
-    if box_array.ndim != 2 or box_array.shape[0] == 0 or box_array.shape[1] < 6:
+    if box_array.ndim != 2 or box_array.shape[0] == 0 or box_array.shape[1] != 6:
         return None
     good = int(np.count_nonzero(np.all(box_array[:, :3] > 0.0, axis=1)))
     return good, int(box_array.shape[0])
@@ -254,7 +254,12 @@ def _periodic_phrase(meta: dict, boxes=None) -> str:
         return (f"with periodic-boundary-safe unwrapping in the {good:,} of {total:,} frames that "
                 "carry a box, and without periodic images in the rest")
     if state == "unknown":
-        return "with periodic-boundary-safe unwrapping where a box was present"
+        # The cache holds no boxes at all, which is not the same as holding
+        # unusable ones: nothing in it says whether periodic images were used.
+        # Claiming the unwrapping here, while `coana info` printed "no box
+        # stored", had the same cache described both ways.
+        return ("with a periodic treatment this cache does not record, because it stores no "
+                "per-frame boxes")
     return ("without periodic images, because these frames carry no box: a contact across a box "
             "face is missed, and wrapped coordinates can produce contacts that are not there")
 
@@ -488,18 +493,32 @@ def _fig_contacts(cache: ContactCache, calibration=None) -> str:
     return _fig_b64(fig)
 
 
-def _fig_cluster_panels(df_system: pd.DataFrame, calibration=None) -> str:
+def _fig_cluster_panels(df_system: pd.DataFrame, calibration=None, cluster_min_size: int = 2) -> str:
     fig = _new_fig(height=3.0)
+    # The label follows the minimum the run actually tracked, as the figures of
+    # the package do; claiming "two or more" over clusters filtered at three
+    # named a population the panel does not count.
     panels = [
-        ("n_clusters", "Oligomers (≥ 2 monomers)"),
+        ("n_clusters", f"Oligomers (\u2265 {int(cluster_min_size)} monomers)"),
         ("largest_cluster", "Largest oligomer (monomers)"),
         ("mean_cluster_size", "Mean oligomer size (monomers)"),
     ]
+    # --max-size scales the lineage figures; the size panels of this report
+    # ignored it, so the same report showed two different size axes.
+    top = None
+    if calibration is not None:
+        ylim = getattr(calibration, "size_ylim", None)
+        top = (float(ylim[1]) if ylim is not None
+               else (float(getattr(calibration, "max_oligomer_size", None))
+                     if getattr(calibration, "max_oligomer_size", None) else None))
     x, xlabel = _time(df_system["frame"].to_numpy(), calibration)
     for i, (col, label) in enumerate(panels, start=1):
         ax = fig.add_subplot(1, 3, i)
         ax.plot(x, df_system[col], color=_C["blue"], linewidth=1.8)
-        ax.set_ylim(bottom=0)
+        if top is not None and col in ("largest_cluster", "mean_cluster_size"):
+            ax.set_ylim(0, top)
+        else:
+            ax.set_ylim(bottom=0)
         _style_ax(ax, xlabel=xlabel, ylabel=label)
     return _fig_b64(fig)
 
@@ -1021,12 +1040,18 @@ def generate_html_report(
         print(f"CoAnaPure report: {n_frames} frames, {nseg} monomers", flush=True)
 
     # ---- population analysis ------------------------------------------------
+    # The whole report counts oligomers the way the lineages were built: with
+    # lineage_kwargs={"cluster_min_size": 3} the tiles and panels went on
+    # counting dimers the tracker had thrown away.
+    report_min_size = int((lineage_kwargs or {}).get("cluster_min_size", 2) or 2)
     frames_clusters_full = [
         clusters_from_cmap(cache.cmaps[i], inter_thresh) for i in range(n_frames)
     ]
-    df_system = build_system_summary_dataframe(cache, frames_clusters_full, cluster_min_size=2,
+    df_system = build_system_summary_dataframe(cache, frames_clusters_full,
+                                               cluster_min_size=report_min_size,
                                                inter_thresh=inter_thresh)
-    df_olig = oligomer_sizes_by_frame_dataframe(cache, frames_clusters_full, min_size=2)
+    df_olig = oligomer_sizes_by_frame_dataframe(cache, frames_clusters_full,
+                                                min_size=report_min_size)
     df_olig_summary = (
         oligomer_summary_by_frame_dataframe(df_olig) if len(df_olig) else pd.DataFrame()
     )
@@ -1034,7 +1059,8 @@ def generate_html_report(
     # Every component, singletons included, made a run of free monomers report
     # a largest oligomer of 1 while the rest of the report, which counts an
     # oligomer from two monomers upwards, found none.
-    sizes_all = [len(c) for clusters in frames_clusters_full for c in clusters if len(c) >= 2]
+    sizes_all = [len(c) for clusters in frames_clusters_full for c in clusters
+                 if len(c) >= report_min_size]
     max_size_seen = max(sizes_all) if sizes_all else 0
     _rep_bound, _rep_free = _free_bound_counts(cache, inter_thresh)
     final_bound_frac = (
@@ -1053,7 +1079,7 @@ def generate_html_report(
 
             kwargs = dict(
                 inter_thresh=inter_thresh,
-                cluster_min_size=2,
+                cluster_min_size=report_min_size,
                 overlap_min=1,
                 parent_frac_min=0.30,
                 child_frac_min=0.30,
@@ -1073,7 +1099,7 @@ def generate_html_report(
     fig_free_bound = _fig_free_bound(cache, calibration, inter_thresh)
     fig_bound_frac = _fig_bound_fraction(cache, calibration, inter_thresh)
     fig_contacts = _fig_contacts(cache, calibration)
-    fig_clusters = _fig_cluster_panels(df_system, calibration)
+    fig_clusters = _fig_cluster_panels(df_system, calibration, cluster_min_size=report_min_size)
     fig_hist = _fig_size_histogram(frames_clusters_full)
     fig_heat = _fig_size_time_heatmap(frames_clusters_full, cache.frames, calibration)
     fig_cmaps = _fig_contact_maps(cache, calibration)

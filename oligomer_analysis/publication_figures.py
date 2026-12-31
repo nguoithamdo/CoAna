@@ -120,6 +120,15 @@ def figure_commitment_predictors(
             UserWarning, stacklevel=3,
         )
     if not drawn:
+        if not len(table):
+            # Nothing aggregated in this run: an empty feature table is an
+            # ordinary control, not a mistake in the call, and it gets the
+            # empty panel the other figures draw rather than an exception.
+            fig, ax = new_figure(width="single", height=2.0, figsize=figsize, calibration=cal)
+            ax.set_axis_off()
+            ax.text(0.5, 0.5, "No oligomer lasted long enough to measure",
+                    ha="center", va="center", transform=ax.transAxes, fontsize=7)
+            return fig, np.atleast_1d(ax), table
         raise ValueError(
             "none of the predictors is a column of the feature table: "
             + ", ".join(repr(p) for p in predictors)
@@ -195,8 +204,12 @@ def figure_llps_coupling(
     lineage_dense = lineage_dense_phase_table(cache, result, calibration=calibration_dense)
     class_map = {lin.lineage_id: lin.classification for lin in result.lineages}
     if lineage_dense.empty:
-        # No lineage survived the filters, so there is nothing to classify.
-        lineage_dense = lineage_dense.assign(classification=[])
+        # No lineage survived the filters, so there is nothing to classify. The
+        # empty frame needs the columns too: a run in which nothing aggregated
+        # is ordinary input, and selecting a column of an empty table that has
+        # none raised KeyError before the empty panel could be drawn.
+        lineage_dense = pd.DataFrame(columns=["lineage_id", "mean_dense_fraction_of_members",
+                                              "classification"])
     else:
         lineage_dense["classification"] = lineage_dense["lineage_id"].map(class_map).fillna("uncertain")
 
@@ -276,10 +289,10 @@ def figure_contact_hotspots(
     if comparable:
         values = top["log2_enrichment_on_vs_off"].to_numpy(dtype=float)[::-1]
     else:
-        # Only one fate class exists, so there is no enrichment to draw; the
-        # frequency of the class that does exist is drawn instead.
-        classes = top.attrs.get("fate_classes") or []
-        column = "on_frequency" if "on-pathway" in classes else "off_frequency"
+        # No two classes to compare, so there is no enrichment to draw; the
+        # frequency of whatever class was measured is drawn instead, and the
+        # axis says which one.
+        column = top.attrs.get("ranked_column") or "on_frequency"
         values = top[column].to_numpy(dtype=float)[::-1]
     colors = [PALETTE["bluish_green"] if v >= 0 else PALETTE["vermillion"] for v in values]
     ax.barh(np.arange(len(labels)), values, color=colors, height=0.75)
@@ -291,8 +304,14 @@ def figure_contact_hotspots(
     if comparable:
         ax.set_xlabel("On/off-pathway enrichment ($\\log_2$)")
     else:
-        only = "on-pathway" if "on-pathway" in (top.attrs.get("fate_classes") or []) else "off-pathway"
-        ax.set_xlabel(f"Contact frequency in {only} lineages\n(no {('off' if only == 'on-pathway' else 'on')}-pathway lineage to compare)")
+        only = top.attrs.get("ranked_by")
+        if only:
+            missing = "off-pathway" if only == "on-pathway" else "on-pathway"
+            ax.set_xlabel(f"Contact frequency in {only} lineages\n"
+                          f"(no {missing} lineage to compare)")
+        else:
+            classes = ", ".join(top.attrs.get("fate_classes") or []) or "no"
+            ax.set_xlabel(f"Contact frequency ({classes} lineages only;\nno enrichment to compute)")
     ax.set_ylabel("Monomer pair")
     ax.set_ylim(-0.6, len(labels) - 0.4)
     return fig, ax, top

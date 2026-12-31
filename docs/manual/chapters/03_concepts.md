@@ -20,7 +20,7 @@ Clusters have no identity. The clusters of frame 10 and the clusters of frame 11
 
 ## Segment
 
-A **segment** is one oligomer identity through time: a cluster followed from frame to frame for as long as it stays recognisably the same object. When the chains of a cluster in one frame overlap the chains of exactly one cluster in the next, and no other cluster claims them, and that overlap covers at least 30% of the chains of the parent or of the child (`overlap_min_fraction`), the segment continues. A single shared chain between two clusters of four is a death and a birth, not a continuation. Its size may change along the way — a chain can join or leave — and that change is recorded in the segment's size series rather than as a separate event.
+A **segment** is one oligomer identity through time: a cluster followed from frame to frame for as long as it stays recognisably the same object. When the chains of a cluster in one frame overlap the chains of exactly one cluster in the next, and no other cluster claims them, and that overlap is at least one chain (`overlap_min`) and covers at least 30% of the chains of the parent (`parent_frac_min`) **or** at least 30% of those of the child (`child_frac_min`), the segment continues. On the command line those two are `--parent-frac-min` and `--child-frac-min`. A single shared chain between two clusters of four is a death and a birth, not a continuation. Its size may change along the way — a chain can join or leave — and that change is recorded in the segment's size series rather than as a separate event.
 
 A segment ends when its chains are shared with more than one cluster, or with none.
 

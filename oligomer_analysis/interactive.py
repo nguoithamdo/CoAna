@@ -53,6 +53,15 @@ def _select_lineages(
     return selected
 
 
+def _on_segment(x0: float, y0: float, x1: float, y1: float, x: float) -> float:
+    """The height of the line from (x0, y0) to (x1, y1) at ``x``."""
+    if not np.isfinite(x) or x1 == x0:
+        return 0.5 * (y0 + y1)
+    t = (x - x0) / (x1 - x0)
+    t = min(max(t, 0.0), 1.0)
+    return y0 + t * (y1 - y0)
+
+
 def build_temporal_network_dataframe(
     lineage_result,
     lineage_ids: Optional[Sequence[str]] = None,
@@ -214,11 +223,13 @@ def build_temporal_network_dataframe(
             "y0": p["y"],
             "x1": c["x"],
             "y1": c["y"],
-            # The marker sits at the frame the event was recorded in.
-            # Halfway between the two segments' midpoints put one event at a
-            # different time in each of the links it made.
+            # The marker sits at the frame the event was recorded in, and on
+            # the connector it belongs to. Halfway between the two segments'
+            # midpoints put one event at a different time in each of its links,
+            # and beside the line rather than on it.
             "xm": float(ev.frame_number),
-            "ym": 0.5 * (p["y"] + c["y"]),
+            "ym": _on_segment(float(p["x"]), float(p["y"]), float(c["x"]), float(c["y"]),
+                              float(ev.frame_number)),
             "description": getattr(ev, "description", ""),
             "parents": str(ev.parent_segment_ids),
             "children": str(ev.child_segment_ids),

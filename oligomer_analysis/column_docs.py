@@ -338,11 +338,13 @@ DESCRIPTIONS: Dict[str, str] = {
 
     # --- survival ------------------------------------------------------------------------ #
     "survival": (
-        "Kaplan-Meier estimate of the fraction still in the risk set at this time. In "
-        "`survival_table.csv` that is the oligomers still alive. In `time_to_target.csv`, "
-        "where reaching the target and dissolving compete, it is the roots that have done "
-        "neither: a root that reached the target leaves the risk set, so this falling to "
-        "zero while `cif_target` rises means the roots arrived, not that they dissolved."
+        "Kaplan-Meier estimate of the probability of still being event-free at this time: "
+        "the share of records that have not yet ended, with censored records accounted for. "
+        "It is not the share still in the risk set, which also falls when a record is "
+        "censored. In `survival_table.csv` the event is the end of an oligomer. In "
+        "`time_to_target.csv`, where reaching the target and dissolving compete, either one "
+        "is the event, so this falling to zero while `cif_target` rises means the roots "
+        "arrived, not that they dissolved."
     ),
     "se": "Greenwood standard error of the survival estimate.",
     "ci_lower": "lower end of the log-log confidence band for the survival estimate.",
@@ -550,9 +552,28 @@ DESCRIPTIONS: Dict[str, str] = {
     "later_commit_frame": "trajectory frame of that later commitment.",
     "departure_to_commit_lag": "analysed frames between the guest leaving and that later commitment.",
 
+    # --- future commitment (`features --commitment`) ------------------------- #
+    "max_commitment": "highest future commitment of this segment: over its frames, the largest share of "
+                      "its chains that later appear together inside an assembly of the target size. "
+                      "A segment that reached the target itself is counted as 1.",
+    "mean_commitment": "the same share averaged over the segment's frames, not a mean over records.",
+    "class_hint": "`on-pathway` when the segment reached a target state, or its highest commitment "
+                  "reaches the contribution threshold; otherwise `not-committed`.",
+    # The merge of the feature table with the commitment table suffixes every
+    # name both of them write. The values are the segment's own, computed
+    # twice, and not a second quantity "of the commitment".
+    "start_frame_commitment": "the segment's `start_frame`, carried in from the commitment table by the merge.",
+    "end_frame_commitment": "the segment's `end_frame`, carried in from the commitment table by the merge.",
+    "duration_commitment": "the segment's `duration`, carried in from the commitment table by the merge.",
+    "initial_size_commitment": "the segment's `initial_size`, carried in from the commitment table by the merge.",
+    "max_size_commitment": "the segment's `max_size`, carried in from the commitment table by the merge.",
+    "mean_size_commitment": "the segment's `mean_size`, carried in from the commitment table by the merge.",
+
     # --- convergence (`converged.csv`) ---------------------------------------- #
     "observable": "the quantity tested for a steady state.",
-    "n_frames": "frames the test used.",
+    "n_frames": "frames this row rests on: in `converged.csv` the frames the test used, in "
+                "`partition.csv` the frames of the window in which the coefficient could be "
+                "computed, and in a campaign table the frames of the run.",
     "mean": "mean of the observable over those frames.",
     "sd": "standard deviation of the observable.",
     "sem_naive": "standard error that treats consecutive frames as independent; for a correlated series "
@@ -626,6 +647,16 @@ _TABLE_OF_FILE = {
 }
 
 
+#: Where a name means one thing in one table and another elsewhere, the
+#: table's own reading. Consulted before :data:`DESCRIPTIONS` when the caller
+#: names the table, so the general entry can still cover the other readings.
+DESCRIPTIONS_BY_TABLE = {
+    "compare": {
+        "n_frames": "frames of this run that the campaign compared.",
+    },
+}
+
+
 def _usable_patterns(table: Optional[str]):
     """The patterns that may answer for a column of ``table``.
 
@@ -686,6 +717,9 @@ def describe(column: str, *, species=(), table: Optional[str] = None, _depth: in
         # gave back the reading the caller asked to rule out.
         for text in _species_description(name, species, table=table):
             return text
+        own = DESCRIPTIONS_BY_TABLE.get(table, {})
+        if name in own:
+            return own[name]
         if name in DESCRIPTIONS:
             return DESCRIPTIONS[name]
     elif name in DESCRIPTIONS:
