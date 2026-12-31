@@ -2009,9 +2009,16 @@ def test_the_report_says_one_thing_about_periodic_boundaries():
     # The shape matters, and nothing below tested it: precompute.valid_box asks
     # for six numbers, so three of them is not a box the engine could have used,
     # and a stored array of three columns is not one either.
-    from oligomer_analysis.precompute import valid_box
-
-    assert valid_box([80.0, 80.0, 80.0]) is False
+    # precompute.py imports MDAnalysis, which an install without that optional
+    # engine does not have, so its own rule is checked only where it exists.
+    # The report's rule below is checked either way, and it is the one this
+    # test is about.
+    try:
+        from oligomer_analysis.precompute import valid_box
+    except ImportError:
+        valid_box = None
+    if valid_box is not None:
+        assert valid_box([80.0, 80.0, 80.0]) is False
     short = dict(meta, fallback_box=[100.0, 100.0, 100.0])
     assert report._periodic_summary(short, np.zeros((4, 6))) == "none", \
         "a three-number fallback was taken for a box"
