@@ -52,6 +52,7 @@ own DOI, cite that one instead:
 | 3.9.0 | [10.5281/zenodo.24814784](https://doi.org/10.5281/zenodo.24814784) |
 | 3.10.0 | [10.5281/zenodo.24835731](https://doi.org/10.5281/zenodo.24835731) |
 | 3.10.1 | [10.5281/zenodo.24988617](https://doi.org/10.5281/zenodo.24988617) |
+| 3.11.0 | [10.5281/zenodo.25828295](https://doi.org/10.5281/zenodo.25828295) |
 
 GitHub's "Cite this repository" button gives the same reference from
 `CITATION.cff`.
