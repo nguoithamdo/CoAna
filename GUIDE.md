@@ -1,6 +1,6 @@
 # CoAna User Guide
 
-**Package:** `coana` 3.10.1 · **Engine:** CoAnaPure 1.3 · **Guide date:** 2026-12-08
+**Package:** `coana` 3.11.0 · **Engine:** CoAnaPure 1.3 · **Guide date:** 2026-12-31
 
 A complete, example-driven guide to the toolkit: from a raw MD trajectory to
 oligomer contact maps, aggregation-pathway tracking, split/merge-aware lineage
@@ -96,14 +96,14 @@ trajectory again.
 ```bash
 pip install coana        # from PyPI; installs the `coana` command
 pip install .            # or from the package directory
-coana version            # -> coana 3.10.1 (CoAnaPure engine 1.3)
+coana version            # -> coana 3.11.0 (CoAnaPure engine 1.3)
 coana citations          # what to cite for the version you installed
 python -m pytest tests -q   # optional self-check from a checkout: 375 passed, 1 skipped
 ```
 
 The import name is `coana`; `oligomer_analysis`, used throughout this guide,
 is the same package under its older name, and both names refer to the same
-objects. Install one exact version for a paper (`pip install coana==3.10.1`)
+objects. Install one exact version for a paper (`pip install coana==3.11.0`)
 and quote it with the DOI that `coana citations` prints.
 
 Requirements: Python ≥ 3.10 with NumPy, SciPy, pandas, matplotlib (plus
@@ -1579,6 +1579,6 @@ CLI: `coana precompute | index | info | report | timeline | benchmark | species 
 
 ---
 
-*Guide for coana 3.10.1 / CoAnaPure 1.3. Sections 1–17 were written for 3.5.1
+*Guide for coana 3.11.0 / CoAnaPure 1.3. Sections 1–17 were written for 3.5.1
 and are kept current where behaviour changed; sections 18 and 19 were added
 for 3.9 and 3.10.*

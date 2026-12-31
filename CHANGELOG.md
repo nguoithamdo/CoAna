@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (3.11.0 candidate)
+## 3.11.0 - 2026-12-31
 
 ### Figures: one house style, and a manual
 

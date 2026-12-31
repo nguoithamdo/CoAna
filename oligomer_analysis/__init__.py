@@ -192,7 +192,7 @@ from .timeline import (
     render_timeline_html,
 )
 
-__version__ = "3.10.1"
+__version__ = "3.11.0"
 
 
 def precompute_cache(*args, **kwargs):
